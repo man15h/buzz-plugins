@@ -52,7 +52,11 @@ token stay.
   Running turns come first, newest started on top; only the top one starts
   open, and the others fold to their latest step. Ended turns follow. Inside a
   turn the request and plan come first, then the steps, newest first. Works best with the Agent Activity plugin on as well. It shows
-  only turns that happened while Buzz was open.
+  only turns that happened while Buzz was open on this device: the plugin
+  saves each one in this browser's storage (IndexedDB) for 30 days, at most
+  5,000 records, so they survive a reload. The saved turns are decrypted, and
+  anything else running on the site can read them. Removing an agent clears
+  its saved turns.
 - **Not available:** stopping a single turn, and editing instructions from
   Buzz.
 
