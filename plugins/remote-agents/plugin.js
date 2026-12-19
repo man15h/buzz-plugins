@@ -674,14 +674,22 @@ export function apply(ctx) {
 // ---- Stored activity -------------------------------------------------------
 // The relay keeps no observer frames and Buzz keeps only its last few in
 // memory, so this browser's IndexedDB keeps every record the feed delivered
-// while Buzz was open: decrypted, for 30 days, at most STORE_LIMIT records.
-// Each record is the feed's own (id, agent, createdAt, plaintext, receivedAt,
-// kind, channelIds). Anything else running on this site can read them.
+// while Buzz was open: for 30 days, at most STORE_LIMIT records.
+//
+// Each record is encrypted (AES-GCM, a fresh IV each) with one random key per
+// viewer. That key is stored only wrapped with NIP-44 to the viewer's own
+// Nostr key, and the browser's Nostr extension unwraps it once per page load.
+// A copy of the files, or the profile without the extension, reads nothing.
+// Code running on the site while it is unlocked can still read the turns, as
+// it can read the live feed. Only the record id, agent, viewer and receipt
+// time are stored in clear, for lookup and pruning. A host without an
+// extension that does NIP-44, such as desktop, stores nothing.
 const STORE_NAME = "buzz-remote-agents-activity";
 const STORE_LIMIT = 5000;
 const STORE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY = 200;
 let storeOpen;
+let unlocking;
 // Ids already saved or read back, so each record is written once.
 const savedIds = new Set();
 let savesSincePrune = PRUNE_EVERY;
@@ -696,6 +704,8 @@ const finished = (transaction) =>
     transaction.oncomplete = () => resolve();
     transaction.onerror = transaction.onabort = () => reject(transaction.error);
   });
+const toBase64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+const fromBase64 = (text) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
 
 // The store, or undefined where IndexedDB is missing or refuses.
 function openStore() {
@@ -708,9 +718,11 @@ function openStore() {
       return resolve(undefined);
     }
     request.onupgradeneeded = () => {
-      const records = request.result.createObjectStore("records", { keyPath: "id" });
+      const db = request.result;
+      const records = db.createObjectStore("records", { keyPath: "id" });
       records.createIndex("agent", "agent");
       records.createIndex("receivedAt", "receivedAt");
+      db.createObjectStore("keys", { keyPath: "viewer" });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = request.onblocked = () => resolve(undefined);
@@ -718,19 +730,70 @@ function openStore() {
   return storeOpen;
 }
 
+// { db, viewer, key } once the extension unwraps (or first makes) this
+// viewer's key; undefined for good on this page if it can't, so a refusal
+// asks once, not on every record.
+function unlock() {
+  unlocking ??= (async () => {
+    const nostr = globalThis.nostr;
+    if (typeof nostr?.getPublicKey !== "function" || typeof nostr.nip44?.decrypt !== "function") return undefined;
+    if (!globalThis.crypto?.subtle) return undefined;
+    const db = await openStore();
+    if (!db) return undefined;
+    try {
+      const viewer = await nostr.getPublicKey();
+      const read = () => done(db.transaction("keys").objectStore("keys").get(viewer));
+      let saved = await read();
+      let raw;
+      if (!saved?.wrapped) {
+        raw = crypto.getRandomValues(new Uint8Array(32));
+        const wrapped = await nostr.nip44.encrypt(viewer, toBase64(raw));
+        // add, not put: when another tab made a key first, use that one.
+        const transaction = db.transaction("keys", "readwrite");
+        transaction.objectStore("keys").add({ viewer, wrapped });
+        try {
+          await finished(transaction);
+        } catch {
+          raw = undefined;
+          saved = await read();
+        }
+      }
+      if (!raw) {
+        if (!saved?.wrapped) return undefined;
+        raw = fromBase64(await nostr.nip44.decrypt(viewer, saved.wrapped));
+      }
+      const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+      raw.fill(0);
+      return { db, viewer, key };
+    } catch (error) {
+      console.warn("Remote agents keeps no activity history: the Nostr extension didn't unlock its key", error);
+      return undefined;
+    }
+  })();
+  return unlocking;
+}
+
 async function saveRecords(records) {
   const fresh = (records ?? []).filter((record) => record?.id && !savedIds.has(record.id));
   if (!fresh.length) return;
   for (const record of fresh) savedIds.add(record.id);
   try {
-    const db = await openStore();
-    if (!db) return;
+    const store = await unlock();
+    if (!store) return;
+    const { db, viewer, key } = store;
+    const sealed = await Promise.all(
+      fresh.map(async ({ id, agent, createdAt, plaintext, receivedAt, kind, channelIds }) => {
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const body = new TextEncoder().encode(
+          JSON.stringify({ createdAt, plaintext, kind, channelIds: [...(channelIds ?? [])] }),
+        );
+        const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, body);
+        return { id, agent, viewer, receivedAt, iv, data };
+      }),
+    );
     const transaction = db.transaction("records", "readwrite");
-    const store = transaction.objectStore("records");
-    for (const record of fresh) {
-      const { id, agent, createdAt, plaintext, receivedAt, kind, channelIds } = record;
-      store.put({ id, agent, createdAt, plaintext, receivedAt, kind, channelIds: [...(channelIds ?? [])] });
-    }
+    const objects = transaction.objectStore("records");
+    for (const record of sealed) objects.put(record);
     await finished(transaction);
     savesSincePrune += fresh.length;
     if (savesSincePrune >= PRUNE_EVERY) {
@@ -770,22 +833,37 @@ async function pruneRecords(db) {
   await finished(trim);
 }
 
-// The agent's stored records younger than STORE_AGE_MS; none on failure.
+// The agent's stored records for this viewer, younger than STORE_AGE_MS and
+// decrypted; any that don't decrypt are left out. None on failure.
 async function loadRecords(agent) {
   try {
-    const db = await openStore();
-    if (!db) return [];
-    const records = await done(db.transaction("records").objectStore("records").index("agent").getAll(agent));
+    const store = await unlock();
+    if (!store) return [];
+    const { db, viewer, key } = store;
+    const sealed = await done(db.transaction("records").objectStore("records").index("agent").getAll(agent));
     const since = Date.now() - STORE_AGE_MS;
-    const kept = records.filter((record) => record.receivedAt >= since);
-    for (const record of kept) savedIds.add(record.id);
-    return kept;
+    const opened = await Promise.all(
+      sealed
+        .filter((record) => record.viewer === viewer && record.receivedAt >= since)
+        .map(async ({ id, receivedAt, iv, data }) => {
+          try {
+            const body = JSON.parse(
+              new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data)),
+            );
+            savedIds.add(id);
+            return { ...body, id, agent, receivedAt };
+          } catch {
+            return undefined;
+          }
+        }),
+    );
+    return opened.filter(Boolean);
   } catch {
     return [];
   }
 }
 
-// A removed agent's records go with it.
+// A removed agent's records go with it, whichever viewer saved them.
 async function forgetAgent(agent) {
   try {
     const db = await openStore();
