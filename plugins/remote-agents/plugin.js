@@ -61,26 +61,63 @@ export function apply(ctx) {
 
   // Keep the owner's activity feed live while this plugin runs, the same way
   // the Agent Activity plugin does; the leases are counted, so both can hold one.
+  // It also saves every record the feed delivers to this browser's store, so
+  // the Activity tab can show turns from before the page loaded.
   ctx.effect(() => {
     let session;
     let release;
+    let unwatch;
     const bind = () => {
       const snapshot = relay.snapshot();
       const next = snapshot.status === "ready" ? snapshot.session : undefined;
       if (next === session) return;
       release?.();
+      unwatch?.();
       session = next;
-      release = next?.agentActivity?.activate();
+      const activity = next?.agentActivity;
+      release = activity?.activate();
+      if (activity) {
+        const save = () => saveRecords(activity.snapshot().records);
+        unwatch = activity.subscribe(save);
+        save();
+      } else unwatch = undefined;
     };
     const stop = relay.subscribe(bind);
     bind();
     return () => {
       stop();
       release?.();
+      unwatch?.();
     };
   });
 
   const note = (text) => h("p", { className: "text-secondary" }, text);
+
+  // The agent's records from the store and the live feed, by id and in
+  // receipt order. Records the feed later trims stay while the tab is open.
+  function useKeptRecords(agentPubkey, live) {
+    const ref = React.useRef({ agent: agentPubkey, records: new Map() });
+    if (ref.current.agent !== agentPubkey) ref.current = { agent: agentPubkey, records: new Map() };
+    const kept = ref.current.records;
+    const [stored, setStored] = React.useState(0);
+    React.useEffect(() => {
+      let active = true;
+      loadRecords(agentPubkey).then((records) => {
+        if (!active || !records.length) return;
+        const into = ref.current.records;
+        for (const record of records) if (!into.has(record.id)) into.set(record.id, record);
+        setStored((count) => count + 1);
+      });
+      return () => {
+        active = false;
+      };
+    }, [agentPubkey]);
+    return React.useMemo(() => {
+      for (const record of live ?? [])
+        if (record.agent === agentPubkey && !kept.has(record.id)) kept.set(record.id, record);
+      return [...kept.values()].sort((a, b) => a.receivedAt - b.receivedAt);
+    }, [live, kept, stored]);
+  }
 
   // Create form: optionally take over an agent the server already runs.
   function Create({ config, onChange, disabled }) {
@@ -173,10 +210,8 @@ export function apply(ctx) {
       activity?.subscribe ?? noSubscribe,
       activity?.snapshot ?? (() => empty),
     );
-    const turns = React.useMemo(
-      () => activityTranscript(snapshot.records, agent.pubkey).reverse(),
-      [snapshot.records, agent.pubkey],
-    );
+    const records = useKeptRecords(agent.pubkey, snapshot.records);
+    const turns = React.useMemo(() => activityTranscript(records, agent.pubkey).reverse(), [records, agent.pubkey]);
     // The feed's live state per turn, for turns whose end isn't loaded.
     const states = React.useMemo(
       () =>
@@ -192,13 +227,13 @@ export function apply(ctx) {
     const [toggled, setToggled] = React.useState(() => new Map());
     const now = useClock(live.length > 0);
     const channels = useChannels(session);
-    if (!activity) return note("Activity shows once Buzz is connected.");
-    if (snapshot.status === "unavailable") return note("Activity isn't available here.");
+    if (!activity && !turns.length) return note("Activity shows once Buzz is connected.");
+    if (snapshot.status === "unavailable" && !turns.length) return note("Activity isn't available here.");
     if (!turns.length)
       return note(
         snapshot.status === "connecting"
           ? "Connecting to the live feed…"
-          : "No turns yet. Turns show as they happen while Buzz is open.",
+          : "No turns yet. Turns show as they happen while Buzz is open, and stay in this browser for 30 days.",
       );
     const card = (turn) =>
       h(
@@ -222,7 +257,7 @@ export function apply(ctx) {
       "div",
       { className: "text-body rat-timeline" },
       h("style", null, CSS),
-      note("Turns captured while Buzz has been open. Running ones first, newest first."),
+      note("Turns this browser has seen in the last 30 days. Running ones first, newest first."),
       live.length > 0 && h("h3", { className: "text-caption rat-group" }, `${live.length} running`),
       ...live.map(card),
       ended.length > 0 && live.length > 0 && h("h3", { className: "text-caption rat-group" }, "Ended"),
@@ -630,9 +665,143 @@ export function apply(ctx) {
       },
       async remove({ pubkey, signal }) {
         await call("DELETE", agentPath(pubkey), undefined, signal);
+        await forgetAgent(pubkey);
       },
     },
   });
+}
+
+// ---- Stored activity -------------------------------------------------------
+// The relay keeps no observer frames and Buzz keeps only its last few in
+// memory, so this browser's IndexedDB keeps every record the feed delivered
+// while Buzz was open: decrypted, for 30 days, at most STORE_LIMIT records.
+// Each record is the feed's own (id, agent, createdAt, plaintext, receivedAt,
+// kind, channelIds). Anything else running on this site can read them.
+const STORE_NAME = "buzz-remote-agents-activity";
+const STORE_LIMIT = 5000;
+const STORE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const PRUNE_EVERY = 200;
+let storeOpen;
+// Ids already saved or read back, so each record is written once.
+const savedIds = new Set();
+let savesSincePrune = PRUNE_EVERY;
+
+const done = (request) =>
+  new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+const finished = (transaction) =>
+  new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = transaction.onabort = () => reject(transaction.error);
+  });
+
+// The store, or undefined where IndexedDB is missing or refuses.
+function openStore() {
+  storeOpen ??= new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") return resolve(undefined);
+    let request;
+    try {
+      request = indexedDB.open(STORE_NAME, 1);
+    } catch {
+      return resolve(undefined);
+    }
+    request.onupgradeneeded = () => {
+      const records = request.result.createObjectStore("records", { keyPath: "id" });
+      records.createIndex("agent", "agent");
+      records.createIndex("receivedAt", "receivedAt");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = request.onblocked = () => resolve(undefined);
+  });
+  return storeOpen;
+}
+
+async function saveRecords(records) {
+  const fresh = (records ?? []).filter((record) => record?.id && !savedIds.has(record.id));
+  if (!fresh.length) return;
+  for (const record of fresh) savedIds.add(record.id);
+  try {
+    const db = await openStore();
+    if (!db) return;
+    const transaction = db.transaction("records", "readwrite");
+    const store = transaction.objectStore("records");
+    for (const record of fresh) {
+      const { id, agent, createdAt, plaintext, receivedAt, kind, channelIds } = record;
+      store.put({ id, agent, createdAt, plaintext, receivedAt, kind, channelIds: [...(channelIds ?? [])] });
+    }
+    await finished(transaction);
+    savesSincePrune += fresh.length;
+    if (savesSincePrune >= PRUNE_EVERY) {
+      savesSincePrune = 0;
+      await pruneRecords(db);
+    }
+  } catch (error) {
+    // Quota or a closed store: the live feed still shows, only history is lost.
+    for (const record of fresh) savedIds.delete(record.id);
+    console.warn("Remote agents could not save activity", error);
+  }
+}
+
+// Drops records older than STORE_AGE_MS, then the oldest past STORE_LIMIT.
+async function pruneRecords(db) {
+  const transaction = db.transaction("records", "readwrite");
+  const byTime = transaction.objectStore("records").index("receivedAt");
+  byTime.openCursor(IDBKeyRange.upperBound(Date.now() - STORE_AGE_MS)).onsuccess = (event) => {
+    const cursor = event.target.result;
+    if (!cursor) return;
+    savedIds.delete(cursor.primaryKey);
+    cursor.delete();
+    cursor.continue();
+  };
+  await finished(transaction);
+  const count = await done(db.transaction("records").objectStore("records").count());
+  if (count <= STORE_LIMIT) return;
+  const trim = db.transaction("records", "readwrite");
+  let extra = count - STORE_LIMIT;
+  trim.objectStore("records").index("receivedAt").openCursor().onsuccess = (event) => {
+    const cursor = event.target.result;
+    if (!cursor || extra-- <= 0) return;
+    savedIds.delete(cursor.primaryKey);
+    cursor.delete();
+    cursor.continue();
+  };
+  await finished(trim);
+}
+
+// The agent's stored records younger than STORE_AGE_MS; none on failure.
+async function loadRecords(agent) {
+  try {
+    const db = await openStore();
+    if (!db) return [];
+    const records = await done(db.transaction("records").objectStore("records").index("agent").getAll(agent));
+    const since = Date.now() - STORE_AGE_MS;
+    const kept = records.filter((record) => record.receivedAt >= since);
+    for (const record of kept) savedIds.add(record.id);
+    return kept;
+  } catch {
+    return [];
+  }
+}
+
+// A removed agent's records go with it.
+async function forgetAgent(agent) {
+  try {
+    const db = await openStore();
+    if (!db) return;
+    const transaction = db.transaction("records", "readwrite");
+    transaction.objectStore("records").index("agent").openKeyCursor(IDBKeyRange.only(agent)).onsuccess = (event) => {
+      const cursor = event.target.result;
+      if (!cursor) return;
+      savedIds.delete(cursor.primaryKey);
+      transaction.objectStore("records").delete(cursor.primaryKey);
+      cursor.continue();
+    };
+    await finished(transaction);
+  } catch (error) {
+    console.warn("Remote agents could not clear stored activity", error);
+  }
 }
 
 const noSubscribe = () => () => {};
