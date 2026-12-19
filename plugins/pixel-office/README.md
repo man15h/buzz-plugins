@@ -54,9 +54,18 @@ Two windows on the same account merge their records when they save.
 
 ## Install
 
-Install from a clone: **Settings → Plugins → Manage plugins → Add**, then
-**Browse** under Add from folder, and pick the clone's `plugins/pixel-office/`
-folder. It asks for no access.
+**[Install in Buzz](https://man15h.github.io/buzz-plugins/install.html?path=plugins/pixel-office)**. Buzz opens **Settings → Plugins → Add**
+with this folder picked from Git.
+
+If the link doesn't open Buzz, run the install link yourself:
+
+```sh
+open 'buzz://plugin-install?repository=man15h%2Fbuzz-plugins&path=plugins%2Fpixel-office'
+```
+
+It asks for no access. Or install from a clone: **Settings → Plugins → Manage
+plugins → Add**, then **Browse** under Add from folder, and pick the clone's
+`plugins/pixel-office/` folder.
 
 ## Art
 
