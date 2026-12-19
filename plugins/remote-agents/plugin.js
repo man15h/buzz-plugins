@@ -77,7 +77,8 @@ export function apply(ctx) {
       const activity = next?.agentActivity;
       release = activity?.activate();
       if (activity) {
-        const save = () => saveRecords(activity.snapshot().records);
+        const viewer = next.viewer;
+        const save = () => saveRecords(activity.snapshot().records, viewer);
         unwatch = activity.subscribe(save);
         save();
       } else unwatch = undefined;
@@ -95,14 +96,16 @@ export function apply(ctx) {
 
   // The agent's records from the store and the live feed, by id and in
   // receipt order. Records the feed later trims stay while the tab is open.
-  function useKeptRecords(agentPubkey, live) {
-    const ref = React.useRef({ agent: agentPubkey, records: new Map() });
-    if (ref.current.agent !== agentPubkey) ref.current = { agent: agentPubkey, records: new Map() };
+  // Another account's records never mix in: the map starts over with it.
+  function useKeptRecords(agentPubkey, viewer, live) {
+    const ref = React.useRef({ agent: agentPubkey, viewer, records: new Map() });
+    if (ref.current.agent !== agentPubkey || ref.current.viewer !== viewer)
+      ref.current = { agent: agentPubkey, viewer, records: new Map() };
     const kept = ref.current.records;
     const [stored, setStored] = React.useState(0);
     React.useEffect(() => {
       let active = true;
-      loadRecords(agentPubkey).then((records) => {
+      loadRecords(agentPubkey, viewer).then((records) => {
         if (!active || !records.length) return;
         const into = ref.current.records;
         for (const record of records) if (!into.has(record.id)) into.set(record.id, record);
@@ -111,7 +114,7 @@ export function apply(ctx) {
       return () => {
         active = false;
       };
-    }, [agentPubkey]);
+    }, [agentPubkey, viewer]);
     return React.useMemo(() => {
       for (const record of live ?? [])
         if (record.agent === agentPubkey && !kept.has(record.id)) kept.set(record.id, record);
@@ -210,7 +213,7 @@ export function apply(ctx) {
       activity?.subscribe ?? noSubscribe,
       activity?.snapshot ?? (() => empty),
     );
-    const records = useKeptRecords(agent.pubkey, snapshot.records);
+    const records = useKeptRecords(agent.pubkey, session?.viewer, snapshot.records);
     const turns = React.useMemo(() => activityTranscript(records, agent.pubkey).reverse(), [records, agent.pubkey]);
     // The feed's live state per turn, for turns whose end isn't loaded.
     const states = React.useMemo(
@@ -680,15 +683,18 @@ export function apply(ctx) {
 // each host keeps its own way (extensionKey, deviceKey). In a browser a copy
 // of the files, or the profile without the Nostr extension, reads nothing.
 // Code running in the page while it is unlocked can still read the turns, as
-// it can read the live feed. Only the record id, agent, viewer and receipt
-// time are stored in clear, for lookup and pruning. A browser without an
+// it can read the live feed. Only the record id, agent, viewer (the signed-in
+// pubkey) and receipt time are stored in clear, for lookup and pruning. Each
+// signed-in account has its own key, unlocked when its session first saves or
+// reads, so a second account never reads or saves under the first one's. A browser without an
 // extension that does NIP-44 stores nothing.
 const STORE_NAME = "buzz-remote-agents-activity";
 const STORE_LIMIT = 5000;
 const STORE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY = 200;
 let storeOpen;
-let unlocking;
+// The unlock promise per viewer pubkey.
+const unlocked = new Map();
 // Ids already saved or read back, so each record is written once.
 const savedIds = new Set();
 let savesSincePrune = PRUNE_EVERY;
@@ -729,21 +735,26 @@ function openStore() {
   return storeOpen;
 }
 
-// { db, viewer, key } once this host's keeper gives the key; undefined for
-// good on this page if it can't, so a refusal asks once, not on every record.
-function unlock() {
-  unlocking ??= (async () => {
+// { db, viewer, key } once this host's keeper gives the viewer's key;
+// undefined for good on this page if it can't, so a refusal asks once, not on
+// every record.
+function unlock(viewer) {
+  if (typeof viewer !== "string" || !viewer) return Promise.resolve(undefined);
+  let unlocking = unlocked.get(viewer);
+  if (unlocking) return unlocking;
+  unlocking = (async () => {
     if (!globalThis.crypto?.subtle) return undefined;
     const db = await openStore();
     if (!db) return undefined;
     try {
-      const found = await (globalThis.isTauri === true ? deviceKey(db) : extensionKey(db));
-      return found && { db, ...found };
+      const key = await (globalThis.isTauri === true ? deviceKey(db, viewer) : extensionKey(db, viewer));
+      return key && { db, viewer, key };
     } catch (error) {
       console.warn("Remote agents keeps no activity history: its key didn't unlock", error);
       return undefined;
     }
   })();
+  unlocked.set(viewer, unlocking);
   return unlocking;
 }
 
@@ -761,11 +772,12 @@ async function keepFirst(db, entry) {
 }
 
 // In a browser: a random key, stored only wrapped with NIP-44 to the viewer's
-// own Nostr key, which the extension unwraps. None without NIP-44.
-async function extensionKey(db) {
+// own Nostr key, which the extension unwraps. None without NIP-44, or while
+// the extension is on another account than the session's.
+async function extensionKey(db, viewer) {
   const nostr = globalThis.nostr;
   if (typeof nostr?.getPublicKey !== "function" || typeof nostr.nip44?.decrypt !== "function") return undefined;
-  const viewer = await nostr.getPublicKey();
+  if ((await nostr.getPublicKey()) !== viewer) return undefined;
   let saved = await done(db.transaction("keys").objectStore("keys").get(viewer));
   let raw;
   if (!saved?.wrapped) {
@@ -778,30 +790,29 @@ async function extensionKey(db) {
   raw ??= fromBase64(await nostr.nip44.decrypt(viewer, saved.wrapped));
   const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
   raw.fill(0);
-  return { viewer, key };
+  return key;
 }
 
 // On desktop, which has no extension and doesn't let a plugin read its
 // secrets: a non-extractable key kept in the app's own store. No script can
 // export it, but anyone who can read this account's app data can use it.
-async function deviceKey(db) {
-  const viewer = "device";
+async function deviceKey(db, viewer) {
   let saved = await done(db.transaction("keys").objectStore("keys").get(viewer));
   if (!(saved?.key instanceof CryptoKey)) {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     saved = await keepFirst(db, { viewer, key });
   }
-  return saved?.key instanceof CryptoKey ? { viewer, key: saved.key } : undefined;
+  return saved?.key instanceof CryptoKey ? saved.key : undefined;
 }
 
-async function saveRecords(records) {
+async function saveRecords(records, viewer) {
   const fresh = (records ?? []).filter((record) => record?.id && !savedIds.has(record.id));
   if (!fresh.length) return;
   for (const record of fresh) savedIds.add(record.id);
   try {
-    const store = await unlock();
+    const store = await unlock(viewer);
     if (!store) return;
-    const { db, viewer, key } = store;
+    const { db, key } = store;
     const sealed = await Promise.all(
       fresh.map(async ({ id, agent, createdAt, plaintext, receivedAt, kind, channelIds }) => {
         const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -856,11 +867,11 @@ async function pruneRecords(db) {
 
 // The agent's stored records for this viewer, younger than STORE_AGE_MS and
 // decrypted; any that don't decrypt are left out. None on failure.
-async function loadRecords(agent) {
+async function loadRecords(agent, viewer) {
   try {
-    const store = await unlock();
+    const store = await unlock(viewer);
     if (!store) return [];
-    const { db, viewer, key } = store;
+    const { db, key } = store;
     const sealed = await done(db.transaction("records").objectStore("records").index("agent").getAll(agent));
     const since = Date.now() - STORE_AGE_MS;
     const opened = await Promise.all(
@@ -1325,6 +1336,34 @@ function configLabels(options) {
   });
 }
 
+// Each record's events, parsed once: every feed update reads the whole list
+// again, up to the store's 5,000 records. Kept per record object, so a
+// record that is dropped takes its entry with it.
+const parsedRecords = new WeakMap();
+function recordEvents(record) {
+  let items = parsedRecords.get(record);
+  if (items) return items;
+  items = [];
+  let raw;
+  try {
+    raw = JSON.parse(record.plaintext);
+  } catch {
+    raw = undefined;
+  }
+  const envelope = object(raw);
+  const children = envelope?.kind === "batch" ? object(envelope.payload)?.events : raw === undefined ? [] : [raw];
+  if (Array.isArray(children))
+    children.forEach((child, index) => {
+      const event = object(child);
+      if (!event) return;
+      const parsed = Date.parse(str(event.timestamp));
+      const at = Number.isFinite(parsed) && parsed <= record.receivedAt + 5000 ? parsed : record.receivedAt;
+      items.push({ id: `${record.id}:${index}`, at, event });
+    });
+  parsedRecords.set(record, items);
+  return items;
+}
+
 // The owner-only observer frames, read into turns oldest first. Each turn
 // keeps its sessionId, channelId and threadRootId. Frames are a single event
 // or a {kind: "batch"} envelope.
@@ -1332,22 +1371,7 @@ function activityTranscript(records, agent) {
   const events = [];
   for (const record of records) {
     if (record.agent !== agent) continue;
-    let raw;
-    try {
-      raw = JSON.parse(record.plaintext);
-    } catch {
-      continue;
-    }
-    const envelope = object(raw);
-    const children = envelope?.kind === "batch" ? object(envelope.payload)?.events : [raw];
-    if (!Array.isArray(children)) continue;
-    children.forEach((child, index) => {
-      const event = object(child);
-      if (!event) return;
-      const parsed = Date.parse(str(event.timestamp));
-      const at = Number.isFinite(parsed) && parsed <= record.receivedAt + 5000 ? parsed : record.receivedAt;
-      events.push({ id: `${record.id}:${index}`, at, order: events.length, event });
-    });
+    for (const item of recordEvents(record)) events.push({ ...item, order: events.length });
   }
   events.sort((a, b) => a.at - b.at || a.order - b.order);
 

@@ -59,8 +59,9 @@ token stay.
   key; your Nostr extension unlocks it once per page load, so it may ask
   then. A copy of the files, or the browser without your extension, reads
   nothing. Code running on the site while it is open can still read them, as
-  it can the live feed. Only each record's id, agent and time are stored in
-  clear. A browser without an extension that does NIP-44 saves nothing. On
+  it can the live feed. Only each record's id, agent and time, and your public
+  key, are stored in clear. Each account signed in on the device has its own
+  key. A browser without an extension that does NIP-44 saves nothing. On
   desktop, which has no extension, the key is one that no script can export,
   kept in the app's own storage. That is weaker than the browser's: anyone or
   any app that can read your user account's app data may be able to use the
