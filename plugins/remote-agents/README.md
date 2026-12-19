@@ -60,8 +60,11 @@ token stay.
   then. A copy of the files, or the browser without your extension, reads
   nothing. Code running on the site while it is open can still read them, as
   it can the live feed. Only each record's id, agent and time are stored in
-  clear. Without an extension that does NIP-44, as on desktop, nothing is
-  saved. Removing an agent clears its saved turns.
+  clear. A browser without an extension that does NIP-44 saves nothing. On
+  desktop, which has no extension, the key is one that no script can export,
+  kept in the app's own storage. That is weaker than the browser's: anyone or
+  any app that can read your user account's app data may be able to use the
+  key. Removing an agent clears its saved turns.
 - **Not available:** stopping a single turn, and editing instructions from
   Buzz.
 
