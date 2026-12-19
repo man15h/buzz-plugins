@@ -1,6 +1,6 @@
 # Remote agents plugin
 
-A Buzz desktop plugin that adds a **Remote** agent type: agents that run on
+A Buzz plugin, for the desktop app and the web app, that adds a **Remote** agent type: agents that run on
 your own server instead of on your computer or a hosted provider. The server
 makes and keeps each agent's key. Buzz never sees it.
 
@@ -15,35 +15,28 @@ You need a server that implements the [Server API](#server-api) below.
 
 ## Install
 
-The manifest has to name your server's exact origin, so install from a local
-folder rather than from this repository's URL.
+In Buzz: **Settings → Plugins → Manage plugins → Add**, then **Add from Git**
+with this repository's URL and `plugins/remote-agents` as the path. On the
+review, enter your server's address in **Server address**: scheme and host,
+plus the port if it has one, with no path and no trailing slash. The plugin
+can reach only that address. Review the access it asks for and install it.
 
-1. Clone this repository. The plugin is the `plugins/remote-agents/` folder.
-2. In `plugins/remote-agents/manifest.json`, replace `https://deployer.example.com` in
-   `host.networkOrigins` with your server's origin: scheme and host, plus the
-   port if it has one, with no path and no trailing slash.
-3. Create `~/.config/buzz-remote-agents/config.json` from
-   `plugins/remote-agents/config.example.json`, with your server's URL and
-   token, and make it
-   readable only by you:
-   ```sh
-   mkdir -p ~/.config/buzz-remote-agents
-   cp plugins/remote-agents/config.example.json ~/.config/buzz-remote-agents/config.json
-   chmod 600 ~/.config/buzz-remote-agents/config.json
-   ```
-4. In Buzz: **Settings → Plugins → Manage plugins → Add**, then **Browse**
-   under Add from folder, and pick the clone's `plugins/remote-agents/`
-   folder. Review the access it asks for (your server's origin, and file
-   reading for the config) and install it.
+Then open **Agents → New agent → Harness → Remote** and choose **Enter server
+token**. Buzz keeps the token: on desktop in the system keychain, on the web
+in this browser's storage, where code in the page can read it. Buzz adds it to
+every call to your server; the plugin never handles it. Entering a new token there needs no reinstall.
 
-The plugin reads the config file on every call, so a new token needs no
-reinstall.
+To change the server address, install the plugin again and enter the new one.
+That also forgets the saved token.
+
+On the web the plugin calls your server from the page, so the server must
+answer CORS preflights for the web app's origin, allowing the
+`authorization` and `content-type` headers.
 
 ### Updating
 
-Run `git pull` in the clone, then choose **Update** for the plugin in Settings →
-Plugins. Your `networkOrigins` edit stays unless the same line changed
-upstream. If it did, put your origin back before updating.
+Choose **Update** for the plugin in Settings → Plugins. The server address and
+token stay.
 
 ## Using it
 
@@ -95,14 +88,14 @@ contain a private key.**
 
 ### Token scope
 
-The token sits in a file on the owner's computer, so give it the least
+The token is saved on every device the owner installs the plugin on, so give it the least
 reach: no route that returns a key, edits a prompt, or starts an agent for
 anyone other than the configured owner.
 
 ## Files
 
 - `plugin.js`: the plugin. Plain JavaScript, no build step.
-- `manifest.json`: the plugin manifest, with a placeholder origin.
-- `config.example.json`: the shape of `~/.config/buzz-remote-agents/config.json`.
+- `manifest.json`: the plugin manifest. It asks for the server address at
+  install and declares the token's slot.
 - `LICENSE-Apache-2.0`: the licence of the Activity transcript code, which is
   ported from buzz-app (the note at the top of `plugin.js` names the source).

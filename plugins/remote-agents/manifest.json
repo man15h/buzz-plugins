@@ -8,7 +8,15 @@
     "tags": ["agents", "self-hosted"]
   },
   "host": {
-    "networkOrigins": ["https://deployer.example.com"],
-    "files": true
+    "userOrigin": true,
+    "secrets": [
+      {
+        "id": "token",
+        "label": "Server token",
+        "origins": ["user"],
+        "header": "authorization",
+        "scheme": "Bearer"
+      }
+    ]
   }
 }
