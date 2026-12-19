@@ -1,0 +1,10 @@
+{
+  "id": "pixel-office",
+  "name": "Pixel office",
+  "apiVersion": 1,
+  "description": "See your agents in a small pixel office: who is working on which thread right now, and where each one's day went.",
+  "discovery": {
+    "category": "agent-tools",
+    "tags": ["agents", "activity", "timeline"]
+  }
+}
