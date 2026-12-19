@@ -47,11 +47,15 @@ token stay.
 - **An agent your server already runs:** pick it under **Existing agent**.
   Buzz signs a fresh owner attestation for it. The server may restart it once
   to pick that up.
-- **Activity:** draws each turn the way Buzz's own Activity pane does, as a
-  card headed by its state, channel, the thread's first line and elapsed time.
-  Running turns come first, newest started on top; only the top one starts
-  open, and the others fold to their latest step. Ended turns follow. Inside a
-  turn the request and plan come first, then the steps, newest first. Works best with the Agent Activity plugin on as well. It shows
+- **Activity:** running turns come first, each as a card headed by its
+  state, channel, the thread's first line and elapsed time, newest started on
+  top; only the top one starts open, and the others fold to their latest
+  step. Ended turns follow as one-line rows under day headings ("Today",
+  "Yesterday", "Thu 17 Dec"), each heading counting that day's turns: a tick
+  for Completed, Failed and Stopped by name, then the channel, the thread's
+  first line and the time. A row opens in place, with the duration beside the
+  time. Twenty rows show at first; "Show older turns" adds twenty more. Inside
+  a turn the request and plan come first, then the steps, newest first. Works best with the Agent Activity plugin on as well. It shows
   only turns that happened while Buzz was open on this device: the plugin
   saves each one in this browser's storage (IndexedDB) for 30 days, at most
   5,000 records, so they survive a reload. Saved turns are encrypted with a
@@ -66,6 +70,9 @@ token stay.
   kept in the app's own storage. That is weaker than the browser's: anyone or
   any app that can read your user account's app data may be able to use the
   key. Removing an agent clears its saved turns.
+- **Instructions:** the agent's instructions as formatted text (headings,
+  lists, code, quotes and http(s) links; nothing is read as HTML), with a
+  Copy button. They are read-only: change them on the server.
 - **Not available:** stopping a single turn, and editing instructions from
   Buzz.
 
