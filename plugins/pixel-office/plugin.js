@@ -266,7 +266,7 @@ export function apply(ctx) {
   function Desk({ person, session, channels, now, today, onOpen }) {
     const turn = person.live[0];
     const more = person.live.length - 1;
-    const step = turn && ledgerOf(session)?.step(turn.id);
+    const step = turn && ledgerOf(session)?.step(turn.agent, turn.id);
     const line = useRootLine(session, turn?.channelId, turn?.root);
     const where = [...new Set(person.live.map((live) => channelName(channels, live.channelId)).filter(Boolean))];
     const mark = turn ? (turn.state === "unknown" ? "unknown" : undefined) : person.mark;
@@ -411,7 +411,7 @@ export function apply(ctx) {
               nowAt !== undefined && h("span", { className: "po-future", style: { left: pct(nowAt), right: 0 } }),
               turns.map((turn) =>
                 h(StripTurn, {
-                  key: turn.id,
+                  key: turnKey(turn.agent, turn.id),
                   turn,
                   from,
                   to,
@@ -666,11 +666,14 @@ function ledger(viewer) {
 function createLedger(viewer) {
   const key = STORE_PREFIX + viewer;
   const stored = load(key);
-  const turns = new Map(stored.turns.map((turn) => [turn.id, turn]));
+  // Turns, live states and steps are keyed by agent and turn id, as Buzz
+  // keys them: turn ids are only unique per agent.
+  const turns = new Map(stored.turns.map((turn) => [turnKey(turn.agent, turn.id), turn]));
   let spans = stored.spans;
   // In memory only.
   const steps = new Map();
   const states = new Map();
+  // Ids of the feed's records already folded; only those it still holds.
   const seen = new Set();
   const listeners = new Set();
   let version = 0;
@@ -694,16 +697,16 @@ function createLedger(viewer) {
     const since = Date.now() - KEEP_MS;
     const other = load(key);
     for (const turn of other.turns) {
-      const mine = turns.get(turn.id);
-      if (!mine) turns.set(turn.id, turn);
-      else turns.set(turn.id, mergeTurn(mine, turn));
+      const id = turnKey(turn.agent, turn.id);
+      const mine = turns.get(id);
+      turns.set(id, mine ? mergeTurn(mine, turn) : turn);
     }
     spans = mergeSpans([...spans, ...other.spans]).filter((open) => open.end >= since);
     const kept = [...turns.values()]
       .filter((turn) => (turn.endedAt ?? turn.last ?? turn.start) >= since)
       .sort((a, b) => b.start - a.start)
       .slice(0, TURN_LIMIT);
-    const keep = new Set(kept.map((turn) => turn.id));
+    const keep = new Set(kept.map((turn) => turnKey(turn.agent, turn.id)));
     for (const id of turns.keys()) if (!keep.has(id)) turns.delete(id);
     try {
       localStorage.setItem(
@@ -728,18 +731,24 @@ function createLedger(viewer) {
   function ingest(snapshot) {
     let touched = false;
     const now = Date.now();
+    const held = new Set();
     for (const record of snapshot?.records ?? []) {
-      if (!record?.id || seen.has(record.id)) continue;
+      if (!record?.id) continue;
+      held.add(record.id);
+      if (seen.has(record.id)) continue;
       seen.add(record.id);
       for (const { at, event } of recordEvents(record)) touched = fold(record.agent, at, event) || touched;
     }
+    // The feed keeps only its last records; forget the ids it has dropped.
+    for (const id of seen) if (!held.has(id)) seen.delete(id);
     // The feed's own turns: its live state, and the thread it found when the
     // frames didn't name one.
     states.clear();
     for (const live of snapshot?.turns ?? []) {
-      if (!live?.turnId) continue;
-      states.set(live.turnId, live.state);
-      const turn = turns.get(live.turnId);
+      if (!live?.turnId || typeof live.agent !== "string") continue;
+      const id = turnKey(live.agent, live.turnId);
+      states.set(id, live.state);
+      const turn = turns.get(id);
       if (!turn) continue;
       if (!turn.root && eventId(live.threadRootId)) {
         turn.root = live.threadRootId;
@@ -759,16 +768,19 @@ function createLedger(viewer) {
     changed();
   }
 
-  // One observer event into its turn. True when the summary changed.
+  // One observer event into its turn. True when a saved field other than
+  // `last` changed; `last` moves on nearly every frame and is saved with the
+  // minute beat instead.
   function fold(agent, at, event) {
     const turnId = str(event.turnId);
     if (!turnId || typeof agent !== "string") return false;
     const kind = str(event.kind);
-    let turn = turns.get(turnId);
-    const before = turn && JSON.stringify(turn);
+    const id = turnKey(agent, turnId);
+    let turn = turns.get(id);
+    const before = turn && saved(turn);
     if (!turn) {
       turn = { id: turnId, agent, channelId: str(event.channelId) || null, start: at, last: at, partial: true };
-      turns.set(turnId, turn);
+      turns.set(id, turn);
     }
     if (!turn.channelId && str(event.channelId)) turn.channelId = str(event.channelId);
     const payload = object(event.payload) ?? {};
@@ -784,29 +796,29 @@ function createLedger(viewer) {
         turn.endedAt = at;
         turn.outcome = terminalOutcome(kind, payload.outcome);
       }
-      steps.delete(turnId);
+      steps.delete(id);
     } else if (kind === "turn_error" || kind === "agent_panic") {
       turn.endedAt ??= at;
       turn.outcome = "error";
-      steps.delete(turnId);
+      steps.delete(id);
     } else if (kind === "acp_read" && str(payload.method) === "session/update" && !turn.endedAt) {
       const update = object(object(payload.params)?.update) ?? {};
       const type = str(update.sessionUpdate);
       if (type === "tool_call" || type === "tool_call_update") {
-        const prior = steps.get(turnId);
-        const id = str(update.toolCallId);
-        const same = prior?.id === id;
-        steps.set(turnId, {
-          id,
+        const prior = steps.get(id);
+        const call = str(update.toolCallId);
+        const same = prior?.call === call;
+        steps.set(id, {
+          call,
           at,
           kind: str(update.kind) || (same ? prior.kind : ""),
           title: (str(update.title) || (same ? prior.title : "")).slice(0, 160),
         });
-      } else if (type === "agent_thought_chunk") steps.set(turnId, { at, kind: "think", title: "Thinking" });
-      else if (type === "agent_message_chunk") steps.set(turnId, { at, kind: "reply", title: "Writing" });
+      } else if (type === "agent_thought_chunk") steps.set(id, { at, kind: "think", title: "Thinking" });
+      else if (type === "agent_message_chunk") steps.set(id, { at, kind: "reply", title: "Writing" });
     }
     if (turn.start > turn.last) turn.last = turn.start;
-    return JSON.stringify(turn) !== before;
+    return saved(turn) !== before;
   }
 
   return {
@@ -818,14 +830,14 @@ function createLedger(viewer) {
       return () => listeners.delete(listener);
     },
     version: () => version,
-    step: (turnId) => steps.get(turnId),
+    step: (agent, turnId) => steps.get(turnKey(agent, turnId)),
     // Every turn kept, with the feed's state: "gone" for an unended turn the
     // feed no longer holds (from an earlier opening, or trimmed).
     turns: () =>
-      [...turns.values()].map((turn) => ({
-        ...turn,
-        state: turn.endedAt ? "ended" : states.get(turn.id) === "ended" ? "unknown" : (states.get(turn.id) ?? "gone"),
-      })),
+      [...turns.values()].map((turn) => {
+        const live = states.get(turnKey(turn.agent, turn.id));
+        return { ...turn, state: turn.endedAt ? "ended" : live === "ended" ? "unknown" : (live ?? "gone") };
+      }),
     // The open spans that touch [from, to); the live one runs to now.
     spans(from, to, now) {
       const last = spans.at(-1);
@@ -868,9 +880,15 @@ function mergeTurn(a, b) {
   merged.outcome = a.endedAt ? a.outcome : b.outcome;
   if (merged.endedAt === undefined) delete merged.endedAt;
   if (merged.outcome === undefined) delete merged.outcome;
-  merged.root ??= b.root;
+  merged.root = a.root ?? b.root;
+  merged.channelId = a.channelId ?? b.channelId ?? null;
   return merged;
 }
+
+const turnKey = (agent, turnId) => `${agent}:${turnId}`;
+// A turn's fields that warrant a save on their own.
+const saved = (turn) =>
+  JSON.stringify([turn.start, turn.partial, turn.endedAt, turn.outcome, turn.root, turn.channelId]);
 
 function mergeSpans(list) {
   const sorted = list.map((open) => ({ start: open.start, end: open.end })).sort((a, b) => a.start - b.start);
@@ -1143,7 +1161,7 @@ const CSS = `
 .po-tab[data-selected] { background: var(--surface-elevated); color: var(--text-primary); }
 .po-tab:focus-visible, .po-desk:focus-visible, .po-standing:focus-visible, .po-who:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .po-foot { display: flex; align-items: center; gap: var(--space-1); margin: 0; }
-.po-empty { display: grid; place-items: center; gap: var(--space-1); padding: var(--space-7) var(--space-4); text-align: center; border: 1px solid var(--border-standard); border-radius: var(--radius-card); }
+.po-empty { display: grid; place-items: center; gap: var(--space-1); padding: var(--space-8) var(--space-4); text-align: center; border: 1px solid var(--border-standard); border-radius: var(--radius-card); }
 .po-empty p { margin: 0; }
 .po-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .po-icon { flex: none; }
