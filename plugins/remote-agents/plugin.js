@@ -195,14 +195,79 @@ export function apply(ctx) {
         live = false;
       };
     }, [agent.pubkey]);
+    const [copied, setCopied] = React.useState(false);
+    React.useEffect(() => {
+      if (!copied) return;
+      const timer = setTimeout(() => setCopied(false), 2000);
+      return () => clearTimeout(timer);
+    }, [copied]);
+    const blocks = React.useMemo(() => markdownBlocks(state.text ?? ""), [state.text]);
     if (state.error) return note(state.error);
     if (state.text === undefined) return note("Loading…");
+    const copy = () =>
+      navigator.clipboard?.writeText(state.text).then(
+        () => setCopied(true),
+        () => {},
+      );
     return h(
       "div",
-      { style: { display: "grid", gap: "var(--space-2)" } },
-      note("Read-only. Change them on the server."),
-      h("pre", { style: { whiteSpace: "pre-wrap", margin: 0 } }, state.text || "No instructions."),
+      { className: "text-body rat-instructions" },
+      h("style", null, CSS),
+      h(
+        "div",
+        { className: "rat-row rat-instructionsBar" },
+        icon("lock", 14),
+        h("span", { className: "text-secondary rat-instructionsNote" }, "Read-only. Set on the server."),
+        state.text &&
+          navigator.clipboard &&
+          h(
+            "button",
+            { type: "button", className: "text-body rat-pill", onClick: copy },
+            icon(copied ? "check" : "copy", 14),
+            copied ? "Copied" : "Copy",
+          ),
+      ),
+      blocks.length
+        ? h("div", { className: "rat-card rat-markdown" }, ...blocks.map((block, index) => markdownBlock(block, index)))
+        : note("No instructions."),
     );
+  }
+
+  // Agent-written Markdown as React elements, never as HTML: text is escaped
+  // by React, and only http(s) links become links.
+  function markdownBlock(block, key) {
+    switch (block.type) {
+      case "heading":
+        return h(
+          `h${Math.min(block.level + 2, 6)}`,
+          { key, className: `rat-mdHeading rat-mdH${block.level}` },
+          inline(block.text),
+        );
+      case "list":
+        return h(
+          block.ordered ? "ol" : "ul",
+          { key, className: "rat-mdList" },
+          ...block.items.map((item, index) => h("li", { key: index }, inline(item))),
+        );
+      case "code":
+        return h("pre", { key, className: "rat-pre rat-mdCode" }, block.text);
+      case "quote":
+        return h("blockquote", { key, className: "rat-mdQuote" }, inline(block.text));
+      case "rule":
+        return h("hr", { key, className: "rat-mdRule" });
+      default:
+        return h("p", { key, className: "rat-mdParagraph" }, inline(block.text));
+    }
+  }
+
+  function inline(text) {
+    return markdownInline(text).map((part, index) => {
+      if (typeof part === "string") return part;
+      if (part.type === "code") return h("code", { key: index, className: "rat-mdInlineCode" }, part.text);
+      if (part.type === "strong") return h("strong", { key: index }, part.text);
+      if (part.type === "em") return h("em", { key: index }, part.text);
+      return h("a", { key: index, href: part.href, target: "_blank", rel: "noopener noreferrer" }, part.text);
+    });
   }
 
   function Activity({ agent, openConversation }) {
@@ -228,6 +293,7 @@ export function apply(ctx) {
     const live = turns.filter((turn) => !turn.endedAt && states.get(turn.turnId) === "working");
     const ended = turns.filter((turn) => !live.includes(turn));
     const [toggled, setToggled] = React.useState(() => new Map());
+    const [shown, setShown] = React.useState(PAGE_SIZE);
     const now = useClock(live.length > 0);
     const channels = useChannels(session);
     if (!activity && !turns.length) return note("Activity shows once Buzz is connected.");
@@ -238,33 +304,78 @@ export function apply(ctx) {
           ? "Connecting to the live feed…"
           : "No turns yet. Turns show as they happen while Buzz is open, and stay in this browser for 30 days.",
       );
+    const turnProps = (turn, row) => ({
+      key: turn.turnId,
+      turn,
+      row,
+      state: turn.endedAt ? "ended" : (states.get(turn.turnId) ?? "unknown"),
+      agentName: agent.name || "Agent",
+      openConversation,
+      session,
+      channel: channels.get(turn.channelId),
+      now,
+      open: toggled.get(turn.turnId) ?? (!row && turn === live[0]),
+      onToggle: (open) => setToggled((previous) => new Map(previous).set(turn.turnId, open)),
+    });
     const card = (turn) =>
       h(
         React.Fragment,
         { key: turn.turnId },
-        h(Turn, {
-          turn,
-          state: turn.endedAt ? "ended" : (states.get(turn.turnId) ?? "unknown"),
-          agentName: agent.name || "Agent",
-          openConversation,
-          session,
-          channel: channels.get(turn.channelId),
-          now,
-          open: toggled.get(turn.turnId) ?? turn === live[0],
-          onToggle: (open) => setToggled((previous) => new Map(previous).set(turn.turnId, open)),
-        }),
+        h(Turn, turnProps(turn, false)),
         // Below its turn: newest first, the session began before it.
         turn.newSession && h("p", { className: "text-body rat-session" }, "New session"),
       );
+    // Ended turns as one-line rows under day headings, newest first, a page
+    // at a time. A heading counts the whole day, shown or not.
+    const page = ended.slice(0, shown);
+    const counts = new Map();
+    for (const turn of ended) {
+      const key = dayKey(turnTime(turn));
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const days = [];
+    for (const turn of page) {
+      const at = turnTime(turn);
+      const key = dayKey(at);
+      if (days.at(-1)?.key !== key) days.push({ key, at, turns: [] });
+      days.at(-1).turns.push(turn);
+    }
     return h(
       "div",
       { className: "text-body rat-timeline" },
       h("style", null, CSS),
-      note("Turns this browser has seen in the last 30 days. Running ones first, newest first."),
-      live.length > 0 && h("h3", { className: "text-caption rat-group" }, `${live.length} running`),
-      ...live.map(card),
-      ended.length > 0 && live.length > 0 && h("h3", { className: "text-caption rat-group" }, "Ended"),
-      ...ended.map(card),
+      note("Turns this browser saw in the last 30 days."),
+      live.length > 0 &&
+        h(
+          "section",
+          { className: "rat-day" },
+          h("h3", { className: "text-caption rat-group" }, `${live.length} running`),
+          ...live.map(card),
+        ),
+      ...days.map((day) =>
+        h(
+          "section",
+          { key: day.key, className: "rat-day" },
+          h(
+            "h3",
+            { className: "text-caption rat-group rat-dayHeading" },
+            h("span", null, dayLabel(day.at)),
+            h("span", null, plural(counts.get(day.key) ?? day.turns.length, "turn")),
+          ),
+          h("div", { className: "rat-rows" }, ...day.turns.map((turn) => h(Turn, turnProps(turn, true)))),
+        ),
+      ),
+      ended.length > page.length &&
+        h(
+          "div",
+          { className: "rat-more" },
+          h(
+            "button",
+            { type: "button", className: "text-body rat-pill", onClick: () => setShown((count) => count + PAGE_SIZE) },
+            "Show older turns",
+          ),
+          h("p", { className: "text-caption text-secondary" }, `${page.length} of ${ended.length} shown`),
+        ),
     );
   }
 
@@ -346,7 +457,10 @@ export function apply(ctx) {
   // opens or folds it. Open, the request, system prompt and plan stay first
   // and the steps after them run newest first. Folded, a running turn shows
   // its latest step and a failed one its error.
-  function Turn({ turn, state, agentName, openConversation, session, channel, now, open, onToggle }) {
+  // As a row (an ended turn in a day group) the header is one line: a state
+  // icon, Failed or Stopped by name, the place, the thread and the time; the
+  // duration joins the time once it is open.
+  function Turn({ turn, row, state, agentName, openConversation, session, channel, now, open, onToggle }) {
     const { channelId, threadRootId } = turn;
     const openPlace =
       openConversation && channelId && threadRootId !== undefined
@@ -381,38 +495,66 @@ export function apply(ctx) {
     // A thread's root, else the request: a top-level mention is its own root.
     const subjectLine = rootLine || (request ? line(request.text) : "");
     const place = channel ? (channel.hidden ? channel.name : `#${channel.name}`) : channelId ? "Channel" : "";
+    const took = turn.endedAt && known(turn.startedAt) ? duration(turn.endedAt - turn.startedAt) : "";
     const meta = turn.endedAt
-      ? `${duration(turn.endedAt - turn.startedAt)} · ${time(turn.endedAt)}`
+      ? row && !open
+        ? time(turn.endedAt)
+        : [took, time(turn.endedAt)].filter(Boolean).join(" · ")
       : known(turn.startedAt) && state === "working"
         ? duration(Math.max(0, now - turn.startedAt))
-        : "";
+        : row && known(turn.startedAt)
+          ? time(turn.startedAt)
+          : "";
     const error =
       turn.error &&
       h("p", { role: "note", className: "rat-row rat-error" }, icon("alert-circle"), h("span", { className: "rat-text" }, turn.error));
+    const glyph =
+      { failed: "circle-x", completed: "circle-check", working: "dots" }[tone] ??
+      (status === "Stopped" ? "square" : "help-circle");
+    const header = row
+      ? h(
+          "button",
+          {
+            type: "button",
+            className: "text-body rat-row rat-rowHeader",
+            "data-status": status === "Stopped" ? "stopped" : tone,
+            "aria-expanded": open,
+            onClick: () => onToggle(!open),
+          },
+          icon(glyph, 16, status === "Stopped" ? { fill: "currentColor", stroke: "none" } : undefined),
+          status === "Completed"
+            ? h("span", { className: "rat-visuallyHidden" }, status)
+            : h("span", { className: "rat-rowState" }, status),
+          place && h("span", { className: "rat-cardPlace" }, place),
+          subjectLine && h("span", { className: "rat-rowSubject" }, subjectLine),
+          meta && h("span", { className: "rat-cardMeta" }, meta),
+          icon("chevron-right", 16, { className: "rat-chevron" }),
+        )
+      : h(
+          "button",
+          {
+            type: "button",
+            className: "text-body rat-statusRow rat-row rat-cardHeader",
+            "data-status": tone,
+            "aria-expanded": open,
+            onClick: () => onToggle(!open),
+          },
+          icon(glyph),
+          h("span", { className: "rat-cardState" }, status),
+          place && h("span", { className: "rat-cardPlace" }, place),
+          subjectLine && h("span", { className: "rat-cardSubject" }, `· ${subjectLine}`),
+          meta && h("span", { className: "rat-cardMeta" }, meta),
+          icon("chevron-right", 16, { className: "rat-chevron" }),
+        );
     return h(
       "article",
-      { className: "rat-turn rat-card", "aria-label": known(turn.startedAt) ? `Turn ${time(turn.startedAt)}` : "Turn" },
-      h(
-        "button",
-        {
-          type: "button",
-          className: "text-body rat-statusRow rat-row rat-cardHeader",
-          "data-status": tone,
-          "aria-expanded": open,
-          onClick: () => onToggle(!open),
-        },
-        icon(
-          { failed: "circle-x", completed: "circle-check", working: "dots" }[tone] ??
-            (status === "Stopped" ? "square" : "help-circle"),
-        ),
-        h("span", { className: "rat-cardState" }, status),
-        place && h("span", { className: "rat-cardPlace" }, place),
-        subjectLine && h("span", { className: "rat-cardSubject" }, `· ${subjectLine}`),
-        meta && h("span", { className: "rat-cardMeta" }, meta),
-        icon("chevron-right", 16, { className: "rat-chevron" }),
-      ),
-      !open && state === "working" && steps.length > 0 && entry(steps[0]),
-      !open && error,
+      {
+        className: row ? "rat-turn rat-turnRow" : "rat-turn rat-card",
+        "aria-label": known(turn.startedAt) ? `Turn ${time(turn.startedAt)}` : "Turn",
+      },
+      header,
+      !row && !open && state === "working" && steps.length > 0 && entry(steps[0]),
+      !row && !open && error,
       open &&
         openConversation &&
         h(
@@ -1033,6 +1175,9 @@ const ICONS = {
   dots: ["M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"],
   "list-check": ["M3.5 5.5l1.5 1.5l2.5 -2.5", "M3.5 11.5l1.5 1.5l2.5 -2.5", "M3.5 17.5l1.5 1.5l2.5 -2.5", "M11 6l9 0", "M11 12l9 0", "M11 18l9 0"],
   shield: ["M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3"],
+  lock: ["M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6z", "M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0", "M8 11v-4a4 4 0 1 1 8 0v4"],
+  copy: ["M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666", "M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"],
+  check: ["M5 12l5 5l10 -10"],
 };
 
 // From here to the end: buzz-app's transcript parser and styles (see the note
@@ -1124,6 +1269,47 @@ html[data-keyboard-navigation] .rat-tool > summary:focus-visible, html[data-keyb
 .rat-cardHeader > .rat-chevron { opacity: 1; color: inherit; }
 .rat-cardHeader[aria-expanded="true"] > .rat-chevron { transform: rotate(90deg); }
 html[data-keyboard-navigation] .rat-cardHeader:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.rat-day { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; max-width: 48rem; margin-inline: auto; }
+.rat-day > .rat-group { margin: 0; }
+.rat-dayHeading { display: flex; justify-content: space-between; gap: var(--space-2); }
+.rat-rows { border: 1px solid var(--border-standard); border-radius: var(--radius-lg); overflow: hidden; }
+.rat-turnRow { max-width: none; }
+.rat-turnRow + .rat-turnRow { border-block-start: 1px solid var(--border-standard); }
+.rat-turnRow > :not(.rat-rowHeader) { margin-inline: var(--space-3); }
+.rat-turnRow:has(> :nth-child(2)) { padding-block-end: var(--space-3); }
+.rat-rowHeader { width: 100%; min-height: var(--space-8, 2.5rem); padding: var(--space-2) var(--space-3); border: 0; background: none; color: var(--text-primary); font: inherit; text-align: start; cursor: pointer; }
+.rat-rowHeader > svg:first-child { color: var(--text-success); }
+.rat-rowHeader[data-status="failed"] > svg:first-child, .rat-rowHeader[data-status="failed"] > .rat-rowState { color: var(--text-danger); }
+.rat-rowHeader[data-status="stopped"] > svg:first-child, .rat-rowHeader[data-status="unknown"] > svg:first-child, .rat-rowHeader[data-status="stopped"] > .rat-rowState, .rat-rowHeader[data-status="unknown"] > .rat-rowState { color: var(--text-subtle); }
+.rat-rowState { flex-shrink: 0; font-weight: 600; }
+.rat-rowSubject { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.rat-rowHeader > .rat-cardMeta { color: var(--text-secondary); }
+.rat-rowHeader > .rat-chevron { opacity: 1; }
+.rat-rowHeader[aria-expanded="true"] > .rat-chevron { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) {
+  .rat-rowHeader:hover { background: var(--interaction-row-hover); }
+}
+html[data-keyboard-navigation] .rat-rowHeader:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
+.rat-visuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.rat-more { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); }
+.rat-more > p { margin: 0; }
+.rat-pill { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-3); border: 0; border-radius: 999px; background: var(--affordance-subtle); color: var(--text-primary); font: inherit; cursor: pointer; }
+@media (hover: hover) and (pointer: fine) {
+  .rat-pill:hover { background: var(--interaction-row-hover); }
+}
+html[data-keyboard-navigation] .rat-pill:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.rat-instructions { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.rat-instructionsBar { color: var(--text-secondary); }
+.rat-instructionsNote { flex: 1 1 0; min-width: 0; }
+.rat-markdown { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; overflow-wrap: anywhere; }
+.rat-markdown > * { margin: 0; }
+.rat-mdHeading { color: var(--text-primary); font-weight: 600; }
+.rat-mdH1 { font-size: 1.125em; }
+.rat-mdList { display: flex; flex-direction: column; gap: var(--space-1); padding-inline-start: var(--space-5); }
+.rat-mdQuote { padding-inline-start: var(--space-3); border-inline-start: 2px solid var(--border-standard); color: var(--text-secondary); }
+.rat-mdRule { width: 100%; border: 0; border-block-start: 1px solid var(--border-standard); }
+.rat-mdInlineCode { padding: 0 var(--space-1); border-radius: var(--radius-sm, 4px); background: var(--surface-inset); font-family: var(--font-mono); font-size: 0.9em; }
+.rat-markdown a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 `;
 
 const line = (text) => text.split("\n").find(Boolean)?.trim() ?? "";
@@ -1134,6 +1320,125 @@ const known = (at) => !!at && !Number.isNaN(new Date(at).getTime());
 function duration(ms) {
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
   return `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
+}
+// Ended turns per page in the Activity tab.
+const PAGE_SIZE = 20;
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+// When a turn sorts into a day: its end, else its start, else now.
+const turnTime = (turn) => (known(turn.endedAt) ? turn.endedAt : known(turn.startedAt) ? turn.startedAt : Date.now());
+const dayKey = (at) => new Date(at).toDateString();
+// "Today", "Yesterday", else "Thu 17 Dec" in the viewer's locale.
+function dayLabel(at) {
+  const day = new Date(at);
+  const today = new Date();
+  if (day.toDateString() === today.toDateString()) return "Today";
+  today.setDate(today.getDate() - 1);
+  if (day.toDateString() === today.toDateString()) return "Yesterday";
+  return day.toLocaleDateString([], {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    ...(day.getFullYear() !== today.getFullYear() && { year: "numeric" }),
+  });
+}
+
+// ---- Markdown, a small subset ----------------------------------------------
+// Blocks: ATX headings, paragraphs (hard-wrapped lines joined), - * + and 1.
+// lists (indented lines continue an item), ``` fences, > quotes and rules.
+// Anything else is a paragraph's text. Inline: `code`, **strong**, *em* and
+// [text](url) where url is http(s); other links stay as text. No _em_: it
+// would italicise snake_case names.
+function markdownBlocks(text) {
+  const blocks = [];
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let paragraph = [];
+  let list;
+  const flush = () => {
+    if (paragraph.length) blocks.push({ type: "paragraph", text: paragraph.join(" ") });
+    paragraph = [];
+    list = undefined;
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const raw = lines[index];
+    const trimmed = raw.trim();
+    const fence = /^(```|~~~)/.exec(trimmed);
+    if (fence) {
+      flush();
+      const body = [];
+      while (++index < lines.length && !lines[index].trim().startsWith(fence[1])) body.push(lines[index]);
+      blocks.push({ type: "code", text: body.join("\n") });
+      continue;
+    }
+    if (!trimmed) {
+      flush();
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(trimmed);
+    if (heading) {
+      flush();
+      blocks.push({ type: "heading", level: heading[1].length, text: heading[2] });
+      continue;
+    }
+    if (/^([-*_])(\s*\1){2,}$/.test(trimmed)) {
+      flush();
+      blocks.push({ type: "rule" });
+      continue;
+    }
+    const item = /^([-*+]|\d{1,9}[.)])\s+(.*)$/.exec(trimmed);
+    if (item && (raw.length - raw.trimStart().length < 2 || !list)) {
+      const ordered = /\d/.test(item[1]);
+      if (paragraph.length) flush();
+      if (!list || list.ordered !== ordered) {
+        list = { type: "list", ordered, items: [] };
+        blocks.push(list);
+      }
+      list.items.push(item[2]);
+      continue;
+    }
+    if (list && /^\s/.test(raw)) {
+      list.items[list.items.length - 1] += ` ${trimmed}`;
+      continue;
+    }
+    if (trimmed.startsWith(">")) {
+      flush();
+      const quote = [trimmed.replace(/^>\s?/, "")];
+      while (index + 1 < lines.length && lines[index + 1].trim().startsWith(">"))
+        quote.push(lines[++index].trim().replace(/^>\s?/, ""));
+      blocks.push({ type: "quote", text: quote.join(" ") });
+      continue;
+    }
+    list = undefined;
+    paragraph.push(trimmed);
+  }
+  flush();
+  return blocks;
+}
+
+// Text and { type, text, href? } parts, in order.
+function markdownInline(text) {
+  const parts = [];
+  const pattern = /`([^`]+)`|\*\*(.+?)\*\*|\*([^*\s](?:[^*]*[^*\s])?)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    const [whole, code, strong, em, label, url] = match;
+    if (code !== undefined) parts.push({ type: "code", text: code });
+    else if (strong !== undefined) parts.push({ type: "strong", text: strong });
+    else if (em !== undefined) parts.push({ type: "em", text: em });
+    else parts.push(safeLink(url) ? { type: "link", text: label, href: url } : whole);
+    last = match.index + whole.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function safeLink(url) {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:";
+  } catch {
+    return false;
+  }
 }
 function toolLabel(item) {
   const title = line(item.title) || "tool";
