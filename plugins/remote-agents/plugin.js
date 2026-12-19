@@ -676,14 +676,13 @@ export function apply(ctx) {
 // memory, so this browser's IndexedDB keeps every record the feed delivered
 // while Buzz was open: for 30 days, at most STORE_LIMIT records.
 //
-// Each record is encrypted (AES-GCM, a fresh IV each) with one random key per
-// viewer. That key is stored only wrapped with NIP-44 to the viewer's own
-// Nostr key, and the browser's Nostr extension unwraps it once per page load.
-// A copy of the files, or the profile without the extension, reads nothing.
-// Code running on the site while it is unlocked can still read the turns, as
+// Each record is encrypted (AES-GCM, a fresh IV each) with one key, which
+// each host keeps its own way (extensionKey, deviceKey). In a browser a copy
+// of the files, or the profile without the Nostr extension, reads nothing.
+// Code running in the page while it is unlocked can still read the turns, as
 // it can read the live feed. Only the record id, agent, viewer and receipt
-// time are stored in clear, for lookup and pruning. A host without an
-// extension that does NIP-44, such as desktop, stores nothing.
+// time are stored in clear, for lookup and pruning. A browser without an
+// extension that does NIP-44 stores nothing.
 const STORE_NAME = "buzz-remote-agents-activity";
 const STORE_LIMIT = 5000;
 const STORE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -730,47 +729,69 @@ function openStore() {
   return storeOpen;
 }
 
-// { db, viewer, key } once the extension unwraps (or first makes) this
-// viewer's key; undefined for good on this page if it can't, so a refusal
-// asks once, not on every record.
+// { db, viewer, key } once this host's keeper gives the key; undefined for
+// good on this page if it can't, so a refusal asks once, not on every record.
 function unlock() {
   unlocking ??= (async () => {
-    const nostr = globalThis.nostr;
-    if (typeof nostr?.getPublicKey !== "function" || typeof nostr.nip44?.decrypt !== "function") return undefined;
     if (!globalThis.crypto?.subtle) return undefined;
     const db = await openStore();
     if (!db) return undefined;
     try {
-      const viewer = await nostr.getPublicKey();
-      const read = () => done(db.transaction("keys").objectStore("keys").get(viewer));
-      let saved = await read();
-      let raw;
-      if (!saved?.wrapped) {
-        raw = crypto.getRandomValues(new Uint8Array(32));
-        const wrapped = await nostr.nip44.encrypt(viewer, toBase64(raw));
-        // add, not put: when another tab made a key first, use that one.
-        const transaction = db.transaction("keys", "readwrite");
-        transaction.objectStore("keys").add({ viewer, wrapped });
-        try {
-          await finished(transaction);
-        } catch {
-          raw = undefined;
-          saved = await read();
-        }
-      }
-      if (!raw) {
-        if (!saved?.wrapped) return undefined;
-        raw = fromBase64(await nostr.nip44.decrypt(viewer, saved.wrapped));
-      }
-      const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
-      raw.fill(0);
-      return { db, viewer, key };
+      const found = await (globalThis.isTauri === true ? deviceKey(db) : extensionKey(db));
+      return found && { db, ...found };
     } catch (error) {
-      console.warn("Remote agents keeps no activity history: the Nostr extension didn't unlock its key", error);
+      console.warn("Remote agents keeps no activity history: its key didn't unlock", error);
       return undefined;
     }
   })();
   return unlocking;
+}
+
+// Stores `entry` under its viewer unless another tab got there first; either
+// way, returns the entry that is stored.
+async function keepFirst(db, entry) {
+  const transaction = db.transaction("keys", "readwrite");
+  transaction.objectStore("keys").add(entry);
+  try {
+    await finished(transaction);
+    return entry;
+  } catch {
+    return done(db.transaction("keys").objectStore("keys").get(entry.viewer));
+  }
+}
+
+// In a browser: a random key, stored only wrapped with NIP-44 to the viewer's
+// own Nostr key, which the extension unwraps. None without NIP-44.
+async function extensionKey(db) {
+  const nostr = globalThis.nostr;
+  if (typeof nostr?.getPublicKey !== "function" || typeof nostr.nip44?.decrypt !== "function") return undefined;
+  const viewer = await nostr.getPublicKey();
+  let saved = await done(db.transaction("keys").objectStore("keys").get(viewer));
+  let raw;
+  if (!saved?.wrapped) {
+    const fresh = crypto.getRandomValues(new Uint8Array(32));
+    const entry = { viewer, wrapped: await nostr.nip44.encrypt(viewer, toBase64(fresh)) };
+    saved = await keepFirst(db, entry);
+    if (saved === entry) raw = fresh;
+  }
+  if (!saved?.wrapped) return undefined;
+  raw ??= fromBase64(await nostr.nip44.decrypt(viewer, saved.wrapped));
+  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+  raw.fill(0);
+  return { viewer, key };
+}
+
+// On desktop, which has no extension and doesn't let a plugin read its
+// secrets: a non-extractable key kept in the app's own store. No script can
+// export it, but anyone who can read this account's app data can use it.
+async function deviceKey(db) {
+  const viewer = "device";
+  let saved = await done(db.transaction("keys").objectStore("keys").get(viewer));
+  if (!(saved?.key instanceof CryptoKey)) {
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    saved = await keepFirst(db, { viewer, key });
+  }
+  return saved?.key instanceof CryptoKey ? { viewer, key: saved.key } : undefined;
 }
 
 async function saveRecords(records) {
