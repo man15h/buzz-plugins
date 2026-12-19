@@ -1,7 +1,7 @@
 // Remote agents: a hosted agent type for Buzz whose agents run on your own
 // server. The server makes and keeps each agent's key; this plugin only calls
-// its HTTP API (README.md, "Server API") with the URL and token from
-// ~/.config/buzz-remote-agents/config.json.
+// its HTTP API (README.md, "Server API") at the server address entered at
+// install, with the token saved in its "token" slot.
 //
 // The Activity tab's transcript (Activity through Tool, and
 // activityTranscript with its helpers and CSS) is ported from buzz-app
@@ -15,37 +15,27 @@
 
 export const inject = ["agents", "host", "react", "relay"];
 
-const CONFIG_PATH = "~/.config/buzz-remote-agents/config.json";
-
 export function apply(ctx) {
   const React = ctx.react;
   const h = React.createElement;
   const relay = ctx.relay;
 
-  // Read on every call, so editing the file needs no reload.
-  async function settings() {
-    if (!ctx.host.readFile) throw new Error("Remote agents needs the Buzz desktop app.");
-    let parsed;
-    try {
-      parsed = JSON.parse(new TextDecoder().decode(await ctx.host.readFile(CONFIG_PATH)));
-    } catch (error) {
-      throw new Error(`Could not read ${CONFIG_PATH}: ${error.message}`);
-    }
-    if (typeof parsed?.url !== "string" || typeof parsed?.token !== "string" || !parsed.token)
-      throw new Error(`${CONFIG_PATH} needs "url" and "token".`);
-    return { url: parsed.url.replace(/\/+$/, ""), token: parsed.token };
+  // The address comes from install; reinstalling is how it changes.
+  function server() {
+    const origin = ctx.host.userOrigin;
+    if (!origin) throw new Error("Reinstall Remote agents and enter your server address.");
+    return origin;
   }
+
+  const tokenStatus = () => ctx.host.secrets.status("token");
 
   async function call(method, path, body, signal) {
     signal?.throwIfAborted();
-    const { url, token } = await settings();
     const response = await ctx.host.request({
-      url: `${url}${path}`,
+      url: `${server()}${path}`,
       method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
+      secretSlot: "token",
+      headers: body ? { "content-type": "application/json" } : {},
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     let data;
@@ -94,17 +84,44 @@ export function apply(ctx) {
 
   // Create form: optionally take over an agent the server already runs.
   function Create({ config, onChange, disabled }) {
-    const [state, setState] = React.useState({ agents: [], error: "" });
+    const [state, setState] = React.useState({ agents: [], error: "", token: "saved" });
+    const [attempt, setAttempt] = React.useState(0);
     React.useEffect(() => {
       let live = true;
-      call("GET", "/v1/agents").then(
-        (agents) => live && setState({ agents: Array.isArray(agents) ? agents : [], error: "" }),
-        (error) => live && setState({ agents: [], error: error.message }),
-      );
+      tokenStatus()
+        .then((token) => {
+          if (!live) return;
+          if (token !== "saved") return setState({ agents: [], error: "", token });
+          return call("GET", "/v1/agents").then(
+            (agents) =>
+              live && setState({ agents: Array.isArray(agents) ? agents : [], error: "", token }),
+          );
+        })
+        .catch((error) => live && setState({ agents: [], error: error.message, token: "saved" }));
       return () => {
         live = false;
       };
-    }, []);
+    }, [attempt]);
+    if (state.token !== "saved")
+      return h(
+        "div",
+        { style: { display: "grid", gap: "var(--space-2)" } },
+        note(
+          state.token === "unreadable"
+            ? "The saved server token can't be read. Enter it again."
+            : "Enter your server's token to list and create its agents.",
+        ),
+        ctx.host.secrets.entryButton("token", {
+          label: "Enter server token",
+          disabled,
+          onResult(result) {
+            if (result.outcome === "error")
+              setState((current) => ({ ...current, error: result.error.message }));
+            setAttempt((n) => n + 1);
+          },
+        }),
+        state.error && note(state.error),
+      );
     return h(
       "label",
       { style: { display: "grid", gap: "var(--space-2)" } },
