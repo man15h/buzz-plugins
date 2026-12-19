@@ -54,9 +54,14 @@ token stay.
   turn the request and plan come first, then the steps, newest first. Works best with the Agent Activity plugin on as well. It shows
   only turns that happened while Buzz was open on this device: the plugin
   saves each one in this browser's storage (IndexedDB) for 30 days, at most
-  5,000 records, so they survive a reload. The saved turns are decrypted, and
-  anything else running on the site can read them. Removing an agent clears
-  its saved turns.
+  5,000 records, so they survive a reload. Saved turns are encrypted with a
+  random key that is itself stored only encrypted (NIP-44) to your own Nostr
+  key; your Nostr extension unlocks it once per page load, so it may ask
+  then. A copy of the files, or the browser without your extension, reads
+  nothing. Code running on the site while it is open can still read them, as
+  it can the live feed. Only each record's id, agent and time are stored in
+  clear. Without an extension that does NIP-44, as on desktop, nothing is
+  saved. Removing an agent clears its saved turns.
 - **Not available:** stopping a single turn, and editing instructions from
   Buzz.
 
