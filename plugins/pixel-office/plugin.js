@@ -2000,8 +2000,8 @@ function floorPlan({ people, book, visits, asking, settings, channels, now, toda
     const kind = managers.has(visit.who) && !host.live && host.person.mark === "failed" ? "check" : managers.has(to) && !managers.has(visit.who) ? "report" : "brief";
     const list = visitorsAt.get(to) ?? [];
     // The mention itself wakes the manager, so only a turn begun before the
-    // visit counts as busy.
-    const began = visit.index ? visit.since : (visit.sent ?? visit.since);
+    // message counts as busy, whichever target the manager is.
+    const began = visit.sent ?? visit.since;
     const busy = kind === "report" && host.person.live.some((turn) => turn.start < began);
     const inLine = busy || list.some((one) => !one.queued);
     list.push({ ...visit, to, kind, queued: inLine, busy });
@@ -2876,7 +2876,7 @@ function restyle(rows, pronoun) {
     const pad = out[0].slice(12);
     out.splice(0, 9, ...HEADS[pronoun].map((row) => row + pad));
     if (pronoun === "she")
-      for (let row = 9; row < Math.min(9 + SHE_FRONT_SIDES, out.length); row++) out[row] = `HH${out[row].slice(2, 10)}HH${out[row].slice(12)}`;
+      for (let row = 9; row < Math.min(9 + SHE_FRONT_SIDES, out.length); row++) out[row] = `HH${out[row].slice(2, 10)}${out[row].length > 12 ? out[row].slice(10) : "HH"}`;
   }
   restyled.set(key, out);
   return out;

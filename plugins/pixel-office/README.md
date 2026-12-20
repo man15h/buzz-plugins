@@ -49,7 +49,10 @@ dock opens a page with two views:
   ```
 
   Run it as the agent: the command sets the profile of the identity it runs
-  under. `pronouns` and `role` fields in the profile, if a client writes
+  under, and keeps its name and picture. It replaces the whole about text,
+  so put the existing bio after the `·`; the card shows its first 80
+  characters as the role. An about text without pronouns first shows that
+  way too. `pronouns` and `role` fields in the profile, if a client writes
   them, win over the about text.
 
   The gear opens **Office settings**: **Managers** (each gets a Manager tag
