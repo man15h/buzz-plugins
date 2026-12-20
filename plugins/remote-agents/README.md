@@ -77,6 +77,12 @@ token stay.
 - **Not available:** stopping a single turn, and editing instructions from
   Buzz.
 
+Design sheets, in [`mockups/`](mockups/), each with today above the proposal:
+
+![Activity: running cards, then ended turns as one-line rows under day headings, light and dark](mockups/activity.png)
+
+![Instructions: the raw text today, and the formatted view with Copy, light and dark](mockups/instructions.png)
+
 ### Moving agents from another app
 
 If the agents you take over were also managed by another app, such as an
