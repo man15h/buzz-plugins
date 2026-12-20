@@ -3,22 +3,37 @@
 See your agents as people in a small pixel-art office. **Office** in the left
 dock opens a page with two views:
 
-- **Office**: one desk per agent, in rows of four. An agent in a turn sits at
-  its desk, typing, with a bubble that shows the thread's first line, the
-  current step (reading, running a command, editing, thinking, writing) and
-  how long the turn has run. Two turns at once show as **+1 turn**. An agent
-  that isn't in a turn stands in the lounge. The monitor carries a mark: a red
-  **!** when its last turn failed, a grey square when it was stopped, and **?**
-  when a turn hasn't ended but the agent has gone quiet. Under each desk:
-  the channel it works in, or *Failed at …*, *Stopped at …*, *Idle since …* or
-  *No turns today*. Click a desk or a person to open that agent in Agents.
-- **Day**: one strip per agent from 00:00 to 24:00, a bar per turn coloured by
-  its thread, with a mark at the end of a failed or stopped turn. Hover a bar
-  for its thread, channel, times and outcome. Hatching marks the hours Buzz
-  wasn't open on this device, so idle and "no record" don't look the same.
-  Each agent's total is the time any of its turns was running; below the
-  strips, each thread's total is the sum of its turns, with who spent it.
-  Click an agent to list only its threads. The arrows go back up to 30 days.
+- **Office**: one desk per agent. An agent in a turn sits at its desk,
+  typing while a tool call is open, with a bubble that shows the thread's
+  first line, the current step (Read, Edit, Run, Search, Fetch, Thinking,
+  Writing) and how long the turn has run. Its monitor lists the turn's last
+  few tool calls, newest at the bottom. Two turns at once show as
+  **+1 turn**, and the bubble and monitor follow the turn with the newest
+  tool call. An agent that isn't in a turn stands in the lounge, with a mug
+  once it has been idle for 10 minutes.
+
+  When a turn starts, the agent walks from the lounge to its desk along the
+  aisle, and the monitor wakes. When its turns end, the screen shows a green
+  tick (or a red **!** if it failed, a grey square if it was stopped) and the
+  agent walks back; a failed agent keeps a red **!** on its name tag. Turns
+  already running when the page opens are drawn at the desk, with no walk.
+  With reduced motion on, agents fade between the lounge and the desk.
+
+  Under each desk: the channel it works in, or *Failed at …*,
+  *Stopped at …*, *Idle since …* or *No turns today*. Click a desk to open its
+  activity beside the office (as a sheet on a narrow window): each live turn
+  with its tool calls, newest first, plus **Open thread** and
+  **Open in Agents**. Click a person in the lounge to open that agent.
+- **Day**: one strip per agent over 15 minutes, 1 hour, 6 hours or a whole
+  day, with a bar per turn coloured by its thread. Overlapping turns get two
+  lanes, a running turn is striped, and a failed or stopped turn has a mark at
+  its end. Hover a bar for its thread, channel, times and outcome. Hatching
+  marks the time Buzz wasn't open on this device, so idle and "no record"
+  don't look the same. Above the strips, the window's day in 15-minute bars;
+  click it to move the window. Each agent's total is the time any of its
+  turns was running in the window, and the bar above sums the turns and that
+  busy time. Below, each thread's total; click an agent to list only its
+  threads. The arrows step back up to 30 days.
 
 It shows the agents you own in the community you have selected, plus any
 other agent whose turns it has recorded.
@@ -49,7 +64,9 @@ for 30 days and at most 5,000 turns:
   ends the span at the last beat.
 
 It stores no message, prompt, reply or tool text. Thread lines are read from
-the relay when they are shown, and the current step is kept in memory only.
+the relay when they are shown, and a live turn's tool calls (their kind and
+title, for the monitor and the activity panel) are kept in memory only, and
+dropped when the turn ends.
 Two windows on the same account merge their records when they save.
 
 ## Install
@@ -79,6 +96,6 @@ Buzz uses.
 Design sheets, in [`mockups/`](mockups/). Names and threads on them are
 dummies.
 
-![Office: eight agents and four, light and dark, and no agents yet](mockups/office.png)
+![Office: light and dark, wide and narrow, with the activity panel beside the room and as a sheet](mockups/office.png)
 
-![Day: today and an earlier day, light and dark, an agent picked, and no agents yet](mockups/day.png)
+![Day: 1 h and 24 h, light and dark, wide and narrow, empty states, the walk between lounge and desk, and room detail](mockups/day.png)
