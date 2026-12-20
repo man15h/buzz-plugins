@@ -26,14 +26,21 @@ const SAVE_DELAY_MS = 3000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Tool calls kept in memory per live turn, for the monitor and the panel.
 const CALL_LIMIT = 50;
-// Motion: the walk takes about a second whatever the distance; a completed
-// turn shows its tick this long before the walk back. Only a turn that
-// started or ended this recently walks, so turns found running when the page
-// opens are simply drawn at the desk.
+// Motion: a completed turn shows its tick for DONE_MS before the walk back.
+// A walk takes WALK_SPEED px a ms, from WALK_MS to WALK_MAX_MS.
 const WALK_MS = 1000;
-const FADE_MS = 150;
+const WALK_MAX_MS = 6000;
+const WALK_SPEED = 0.2;
+// A visit stays at each desk until that agent writes, or VISIT_MS; a line
+// at a busy manager's desk waits up to QUEUE_MS.
+const VISIT_MS = 30_000;
+const QUEUE_MS = 10 * 60 * 1000;
+// Thread views open to see who waits on the viewer.
+const ASK_VIEWS = 16;
+// The lobby beside the floor: 24rem, or 15rem when the floor needs room.
+const LOBBY_PX = 384;
+const SLIM_LOBBY_PX = 240;
 const DONE_MS = 2000;
-const FRESH_MS = 5000;
 // An agent idle this long holds a mug.
 const MUG_MS = 10 * 60 * 1000;
 // Page widths: under SMALL_PX the room is compact; under SHEET_PX the
@@ -217,9 +224,16 @@ export function apply(ctx) {
     const small = width > 0 && width < SMALL_PX;
     const [view, setView] = React.useState("office");
     const [picked, setPicked] = React.useState();
+    const [gear, setGear] = React.useState(false);
     const close = React.useCallback(() => setPicked(undefined), []);
+    const closeGear = React.useCallback(() => setGear(false), []);
     const people = React.useMemo(() => cast(roster, book, viewer), [roster, book, book?.version(), viewer]);
-    const working = people.filter((person) => person.live.length).length;
+    const [settings, setSettings] = useSettings(viewer);
+    const profiles = useProfiles(session, people.map((person) => person.pubkey));
+    const asking = useAsking(session, people, viewer);
+    const [visits, setVisits] = useVisits(session, people);
+    // Waiting on the viewer counts as in a turn.
+    const working = people.filter((person) => person.live.length || asking.has(person.pubkey)).length;
     let body;
     if (!session || !book) body = h(Empty, { icon: "building", title: "Not connected", text: "The office opens once Buzz is connected." });
     else if (!session.agentActivity)
@@ -243,6 +257,11 @@ export function apply(ctx) {
         picked: people.find((person) => person.pubkey === picked),
         onPick: (pubkey) => setPicked(picked === pubkey ? undefined : pubkey),
         onClose: close,
+        settings,
+        profiles,
+        asking,
+        visits,
+        setVisits,
       });
     else body = h(DayView, { session, book, people, channels, dark, small });
     return h(
@@ -266,28 +285,36 @@ export function apply(ctx) {
         ),
         h(
           "div",
-          { "data-buzz-ui": "", className: "buzz-tabs po-tabs", "data-variant": "segmented", "data-size": "sm" },
+          { className: "po-hright" },
+          people.length > 0 &&
+            h(IconButton, { label: "Office settings", className: "buzz-button po-gear", "data-open": gear ? "" : undefined, "aria-expanded": gear, onClick: () => setGear(!gear) }, icon("settings", 18)),
           h(
             "div",
-            { className: "buzz-tabs-list", role: "tablist", "aria-label": "View" },
-            ["office", "day"].map((id) =>
-              h(
-                "button",
-                {
-                  key: id,
-                  type: "button",
-                  role: "tab",
-                  className: "buzz-tabs-tab",
-                  "aria-selected": view === id,
-                  "data-selected": view === id ? "" : undefined,
-                  onClick: () => setView(id),
-                },
-                id === "office" ? "Office" : "Day",
+            { "data-buzz-ui": "", className: "buzz-tabs po-tabs", "data-variant": "segmented", "data-size": "sm" },
+            h(
+              "div",
+              { className: "buzz-tabs-list", role: "tablist", "aria-label": "View" },
+              ["office", "day"].map((id) =>
+                h(
+                  "button",
+                  {
+                    key: id,
+                    type: "button",
+                    role: "tab",
+                    className: "buzz-tabs-tab",
+                    "aria-selected": view === id,
+                    "data-selected": view === id ? "" : undefined,
+                    onClick: () => setView(id),
+                  },
+                  id === "office" ? "Office" : "Day",
+                ),
               ),
             ),
           ),
         ),
       ),
+      gear && small && h("div", { className: "po-scrim", onClick: closeGear }),
+      gear && h(Settings, { people, settings, onChange: setSettings, dark, small, onClose: closeGear }),
       h("div", { className: "po-scroll" }, body),
     );
   }
@@ -312,120 +339,262 @@ export function apply(ctx) {
 
   // ---- Office ----------------------------------------------------------------
 
-  function OfficeView({ session, book, people, channels, dark, reduced, small, sheet, picked, onPick, onClose }) {
+  // ---- Office settings, profiles, waiting and visits -------------------------
+
+  // Managers and "Leave desk after", kept per viewer in this browser.
+  function useSettings(viewer) {
+    const key = `${STORE_PREFIX}settings:${viewer ?? ""}`;
+    const read = () => {
+      try {
+        return cleanSettings(JSON.parse(globalThis.localStorage?.getItem(key) ?? "null"));
+      } catch {
+        return cleanSettings();
+      }
+    };
+    const [settings, setSettings] = React.useState(read);
+    React.useEffect(() => setSettings(read()), [key]);
+    const update = React.useCallback(
+      (patch) =>
+        setSettings((current) => {
+          const next = cleanSettings({ ...current, ...patch });
+          try {
+            globalThis.localStorage?.setItem(key, JSON.stringify(next));
+          } catch {}
+          return next;
+        }),
+      [key],
+    );
+    return [settings, update];
+  }
+
+  // The role line and pronouns each agent writes to its own profile.
+  function useProfiles(session, pubkeys) {
+    const profiles = session?.profiles;
+    const ids = pubkeys.join(",");
+    const [version, setVersion] = React.useState(0);
+    React.useEffect(() => {
+      if (!profiles || !ids) return;
+      const list = ids.split(",");
+      let stop;
+      try {
+        stop = profiles.subscribe?.(() => setVersion((value) => value + 1), list);
+        profiles.ensure?.(list);
+      } catch {}
+      return () => (typeof stop === "function" ? stop() : undefined);
+    }, [profiles, ids]);
+    return React.useMemo(() => {
+      const out = new Map();
+      for (const pubkey of ids ? ids.split(",") : []) out.set(pubkey, profileCard(profiles, pubkey));
+      return out;
+    }, [profiles, ids, version]);
+  }
+
+  // Who waits on the viewer after a turn: the agent's last message in the
+  // thread of its latest turn mentions the viewer, and the viewer hasn't
+  // written in that thread since. Read through live thread views while the
+  // agent is out of a turn; no text is kept.
+  function useAsking(session, people, viewer) {
+    const wanted = people
+      .filter((person) => !person.live.length && person.latest?.root && person.latest.channelId)
+      .slice(0, ASK_VIEWS)
+      .map((person) => `${person.pubkey}|${person.latest.channelId}|${person.latest.root}`)
+      .join(",");
+    const [asking, setAsking] = React.useState(() => new Map());
+    React.useEffect(() => {
+      if (!session?.thread || !viewer || !wanted) return setAsking(new Map());
+      const found = new Map();
+      const stops = [];
+      for (const entry of wanted.split(",")) {
+        const [pubkey, channelId, root] = entry.split("|");
+        let view;
+        try {
+          view = session.thread(channelId, root);
+        } catch {
+          continue;
+        }
+        const check = () => {
+          const snapshot = view.snapshot();
+          const since = askedSince([snapshot.root, ...(snapshot.replies ?? [])], pubkey, viewer);
+          if (found.get(pubkey) === since) return;
+          if (since) found.set(pubkey, since);
+          else found.delete(pubkey);
+          setAsking(new Map(found));
+        };
+        const stop = view.subscribe(check);
+        view.refresh?.()?.catch?.(() => {});
+        check();
+        stops.push(() => {
+          stop?.();
+          view.dispose?.();
+        });
+      }
+      return () => stops.forEach((stop) => stop());
+    }, [session, viewer, wanted]);
+    return asking;
+  }
+
+  // Visits: a message from one of the viewer's agents that mentions another
+  // sends the sender to each mentioned desk in turn. It moves on when that
+  // agent writes in the channel, or after VISIT_MS. pubkey -> visit.
+  function useVisits(session, people) {
+    const mine = React.useRef(new Set());
+    mine.current = new Set(people.map((person) => person.pubkey));
+    const store = React.useRef(new Map());
+    const [, setVersion] = React.useState(0);
+    const commit = React.useCallback((next) => {
+      store.current = next;
+      setVersion((value) => value + 1);
+    }, []);
+    React.useEffect(() => {
+      if (typeof session?.subscribeLive !== "function") return;
+      let stop;
+      try {
+        stop = session.subscribeLive((batch) => {
+          const now = Date.now();
+          let next;
+          for (const event of batch?.events ?? []) {
+            if (event?.kind !== 9 || typeof event.pubkey !== "string" || !mine.current.has(event.pubkey)) continue;
+            const at = (event.created_at ?? 0) * 1000;
+            if (now - at > VISIT_MS) continue;
+            const channelId = event.tags?.find((tag) => tag[0] === "h")?.[1];
+            next ??= new Map(store.current);
+            // The agent being visited answered: the visitor moves on.
+            for (const [who, visit] of next)
+              if (visit.targets[visit.index] === event.pubkey && visit.channelId === channelId)
+                next.set(who, { ...visit, index: visit.index + 1, since: now });
+            const targets = [
+              ...new Set(
+                (event.tags ?? [])
+                  .filter((tag) => tag[0] === "p" && tag[1] !== event.pubkey && mine.current.has(tag[1]))
+                  .map((tag) => tag[1]),
+              ),
+            ].slice(0, 4);
+            if (targets.length)
+              next.set(event.pubkey, { who: event.pubkey, targets, index: 0, since: now, channelId, line: messageLine(event.content) });
+          }
+          if (next) commit(next);
+        });
+      } catch {}
+      return () => (typeof stop === "function" ? stop() : undefined);
+    }, [session, commit]);
+    return [store.current, commit];
+  }
+
+  // ---- The office ------------------------------------------------------------
+
+  function OfficeView(props) {
+    const { session, book, people, channels, dark, reduced, small, sheet, picked, onPick, onClose, settings, profiles, asking, visits, setVisits } = props;
     const now = useClock(true, 1000);
     const today = startOfDay(now);
     const scale = small ? 2 : 3;
     const room = React.useRef(null);
-    const stations = React.useRef(new Map());
-    const spots = React.useRef(new Map());
-    const lastSpot = React.useRef(new Map());
-    // pubkey -> { phase: "in" | "done" | "out", at, outcome }
-    const [moves, setMoves] = React.useState(() => new Map());
-    const before = React.useRef();
-
-    // Start a walk when an agent's turns start or all end, if that just
-    // happened (not when the page opens on a turn already running). Before
-    // paint, so the agent never shows at the desk ahead of its walk.
-    React.useLayoutEffect(() => {
-      const prior = before.current;
-      before.current = new Map(people.map((person) => [person.pubkey, person.live.length > 0]));
-      if (!prior) return;
-      const at = Date.now();
-      setMoves((current) => {
-        let next;
-        for (const person of people) {
-          const was = prior.get(person.pubkey) ?? false;
-          const is = person.live.length > 0;
-          const move = current.get(person.pubkey);
-          if (!was && is) {
-            // Back to work while still at the desk: just sit down.
-            const fresh =
-              move?.phase !== "done" && person.live.some((turn) => !turn.partial && at - turn.start < FRESH_MS);
-            (next ??= new Map(current));
-            if (fresh) next.set(person.pubkey, { phase: "in", at });
-            else next.delete(person.pubkey);
-          } else if (was && !is && person.latest && at - person.latest.endedAt < FRESH_MS) {
-            (next ??= new Map(current)).set(person.pubkey, { phase: "done", at, outcome: person.latest.outcome });
-          } else if (is && move && move.phase !== "in") (next ??= new Map(current)).delete(person.pubkey);
-        }
-        return next ?? current;
-      });
-    }, [people]);
-
-    // Move each walk on: in -> seated, done -> out -> lounge.
+    const roomWidth = useWidth(room);
+    const [picks, setPicks] = React.useState(() => new Map());
+    const [card, setCard] = React.useState();
+    const [panelWidth, setPanelWidth] = usePanelWidth();
     React.useEffect(() => {
-      if (!moves.size) return;
-      const walk = reduced ? FADE_MS : WALK_MS;
-      const due = (move) => move.at + (move.phase === "done" ? DONE_MS : walk);
-      const soonest = Math.min(...[...moves.values()].map(due));
-      const timer = setTimeout(() => {
-        const at = Date.now();
-        setMoves((current) => {
-          const next = new Map();
-          for (const [pubkey, move] of current) {
-            if (due(move) > at) next.set(pubkey, move);
-            else if (move.phase === "done") next.set(pubkey, { ...move, phase: "out", at });
-          }
-          return next;
-        });
-      }, Math.max(0, soonest - Date.now()));
-      return () => clearTimeout(timer);
-    }, [moves, reduced]);
+      if (!picked) setPicks((current) => (current.size ? new Map() : current));
+    }, [picked]);
 
-    // Where each lounge figure stands, kept after it leaves, so a walk to a
-    // desk starts from the spot it left.
+    const plan = React.useMemo(
+      () => floorPlan({ people, book, visits, asking, settings, channels, now, today, picks }),
+      [people, book, book?.version(), visits, asking, settings, channels, now, today, picks],
+    );
+
+    // Visits move on after VISIT_MS (a line waits up to QUEUE_MS); a visit
+    // past its last desk ends.
+    React.useEffect(() => {
+      let changed = false;
+      const next = new Map();
+      for (const [who, visit] of visits) {
+        const limit = plan.queued.has(who) ? QUEUE_MS : VISIT_MS;
+        let current = visit;
+        if (now - visit.since > limit) {
+          current = { ...visit, index: visit.index + 1, since: now };
+          changed = true;
+        }
+        if (current.index < current.targets.length && plan.byKey.has(who)) next.set(who, current);
+        else changed = true;
+      }
+      if (changed) setVisits(next);
+    }, [now]);
+
+    // The floor's shape: one desk width for every desk (the widest), as many
+    // a row as fit (three at most), and a lobby that slims before the floor
+    // drops to one desk a row.
+    const xmax = small ? 1 : 2;
+    const extra = Math.min(xmax, Math.max(0, ...[...plan.entries.values()].map((entry) => entry.rest.length)));
+    const chip = [...plan.entries.values()].some((entry) => entry.rest.length > xmax);
+    const deskPx = (deskWidth(extra) + (chip ? 12 : 0)) * scale;
+    const gap = small ? 16 : 32;
+    const pad = small ? WALKWAY_PX + 8 : 48;
+    const fits = (count, width) => count * deskPx + (count - 1) * gap + pad <= width;
+    const slim = !small && roomWidth > 0 && !fits(2, roomWidth - LOBBY_PX);
+    const floorWidth = small ? roomWidth : roomWidth - (slim ? SLIM_LOBBY_PX : LOBBY_PX);
+    let perRow = small ? 2 : 3;
+    while (perRow > 1 && roomWidth > 0 && !fits(perRow, floorWidth)) perRow--;
+    const rows = [];
+    for (let index = 0; index < people.length; index += perRow) rows.push(people.slice(index, index + perRow));
+    const kind = small ? "pair" : slim ? "sofa" : "full";
+
+    // Walks: when someone's place changes (desk, a visit, the line, the
+    // lobby), a walker goes from where it stood to the new spot along the
+    // aisles, and the figure there shows when it arrives.
+    const anchors = React.useRef(new Map());
+    const last = React.useRef(new Map());
+    const [walks, setWalks] = React.useState(() => new Map());
     React.useLayoutEffect(() => {
       const box = room.current?.getBoundingClientRect();
       if (!box) return;
-      for (const [pubkey, element] of spots.current) {
-        const rect = element.getBoundingClientRect();
-        if (rect.width) lastSpot.current.set(pubkey, { x: rect.left - box.left + rect.width / 2, y: rect.bottom - box.top });
+      const geometry = roomGeometry(room.current, box, small);
+      let added;
+      for (const [pubkey, entry] of plan.entries) {
+        const element = anchors.current.get(pubkey);
+        const here = element && measureAnchor(element, box, geometry, scale);
+        const key = placeKey(entry.loc);
+        const before = last.current.get(pubkey);
+        if (here) last.current.set(pubkey, { key, anchor: here });
+        if (!before || before.key === key || !here || reduced) continue;
+        const path = route(before.anchor, here, geometry);
+        const length = path.slice(1).reduce((sum, point, index) => sum + Math.hypot(point.x - path[index].x, point.y - path[index].y), 0);
+        const ms = Math.round(Math.min(WALK_MAX_MS, Math.max(WALK_MS, length / WALK_SPEED)));
+        (added ??= new Map(walks)).set(pubkey, { path, at: Date.now(), ms, key });
       }
+      if (added) setWalks(added);
     });
-
-    const ref = (map, key) => (element) => {
-      if (element) map.current.set(key, element);
-      else map.current.delete(key);
+    React.useEffect(() => {
+      if (!walks.size) return;
+      const soonest = Math.min(...[...walks.values()].map((walk) => walk.at + walk.ms));
+      const timer = setTimeout(() => {
+        const at = Date.now();
+        setWalks((current) => new Map([...current].filter(([, walk]) => walk.at + walk.ms > at)));
+      }, Math.max(0, soonest - Date.now()));
+      return () => clearTimeout(timer);
+    }, [walks]);
+    const walking = (pubkey) => {
+      const walk = walks.get(pubkey);
+      return !!walk && walk.key === placeKey(plan.entries.get(pubkey)?.loc);
+    };
+    const anchorRef = (pubkey) => (element) => {
+      if (element) anchors.current.set(pubkey, element);
+      else if (anchors.current.get(pubkey)?.isConnected === false) anchors.current.delete(pubkey);
     };
 
-    // The path of a walk, in room pixels: down from the desk to the aisle in
-    // front of its row, along the aisle, then to the lounge spot (or back).
-    const path = (pubkey, phase) => {
+    const openCard = (pubkey, element) => {
       const box = room.current?.getBoundingClientRect();
-      const station = stations.current.get(pubkey);
-      if (!box || !station) return;
-      const desk = station.getBoundingClientRect();
-      const row = station.closest(".po-desk")?.getBoundingClientRect() ?? desk;
-      // Seated at the chair; standing beside it after a turn ends.
-      const seat = { x: desk.left - box.left + (phase === "out" ? 46 : 30) * scale, y: desk.top - box.top + 46 * scale };
-      const aisle = row.bottom - box.top + 2 * scale;
-      let spot;
-      if (phase === "out") {
-        const element = spots.current.get(pubkey);
-        const rect = element?.getBoundingClientRect();
-        if (rect?.width) spot = { x: rect.left - box.left + rect.width / 2, y: rect.bottom - box.top };
-      } else spot = lastSpot.current.get(pubkey);
-      if (!spot) return;
-      // With the lounge below the floor, keep to the aisles: along this row's
-      // aisle to the walkway at the floor's left edge, down it, then along the
-      // aisle under the last row (directly, from a desk in the last row).
-      const floor = room.current.querySelector(".po-floor")?.getBoundingClientRect();
-      let leg = [seat, { x: seat.x, y: aisle }, { x: spot.x, y: aisle }, spot];
-      if (floor && spot.y > floor.bottom - box.top) {
-        const edge = floor.left - box.left + WALKWAY_PX / 2;
-        const bottom = floor.bottom - box.top - 2 * scale;
-        // A desk in the last row already faces the bottom aisle: go straight.
-        leg =
-          aisle >= bottom - 4 * scale
-            ? [seat, { x: seat.x, y: bottom }, { x: spot.x, y: bottom }, spot]
-            : [seat, { x: seat.x, y: aisle }, { x: edge, y: aisle }, { x: edge, y: bottom }, { x: spot.x, y: bottom }, spot];
-      }
-      return phase === "out" ? leg : leg.reverse();
+      const rect = element?.getBoundingClientRect();
+      setCard((current) =>
+        current?.pubkey === pubkey ? undefined : { pubkey, at: box && rect ? { x: rect.left - box.left + rect.width / 2, y: rect.bottom - box.top } : undefined },
+      );
+    };
+    const pickTurn = (pubkey, turnId) => {
+      setPicks((current) => new Map(current).set(pubkey, turnId));
+      if (picked?.pubkey !== pubkey) onPick(pubkey);
     };
 
-    const [panelWidth, setPanelWidth] = usePanelWidth();
-    const idle = people.filter((person) => !person.live.length);
+    const shared = { plan, dark, reduced, scale, small, now, today, book, session, channels, profiles, settings, walking, anchorRef, onCard: openCard };
+    const lobby = [...plan.entries.values()].filter((entry) => entry.loc.kind === "lobby").map((entry) => entry.person);
+    const cardPerson = card && plan.byKey.get(card.pubkey);
     return h(
       "div",
       { className: "po-body" },
@@ -434,174 +603,393 @@ export function apply(ctx) {
         { className: "po-main" },
         h(
           "section",
-          { ref: room, className: "po-room", "data-small": small ? "" : undefined, "aria-label": "Office" },
-          h("div", { className: "po-wall", "aria-hidden": true }, h(Art, { svg: wallArt(dark, small ? 100 : 240, now), height: 18 * 4, stretch: true })),
+          { ref: room, className: "po-room", "data-small": small ? "" : undefined, "data-slim": slim ? "" : undefined, "aria-label": "Office" },
+          h("div", { className: "po-wall", "aria-hidden": true }, h(Art, { svg: wallArt(dark, small ? 100 : 300, now), height: 18 * 4, stretch: true })),
           h(
             "div",
             { className: "po-floor" },
-            h(
-              "div",
-              { className: "po-row", style: { "--po-desk": `${60 * scale}px` } },
-              people.map((person) =>
-                h(Desk, {
-                  key: person.pubkey,
-                  person,
-                  move: moves.get(person.pubkey),
-                  session,
-                  book,
-                  channels,
-                  now,
-                  today,
-                  dark,
-                  reduced,
-                  scale,
-                  small,
-                  picked: picked?.pubkey === person.pubkey,
-                  stationRef: ref(stations, person.pubkey),
-                  onOpen: () => onPick(person.pubkey),
-                }),
+            rows.map((row, index) =>
+              h(
+                React.Fragment,
+                { key: index },
+                h(
+                  "div",
+                  { className: "po-row", style: { "--po-n": perRow } },
+                  row.map((person, column) =>
+                    h(Desk, {
+                      key: person.pubkey,
+                      ...shared,
+                      entry: plan.entries.get(person.pubkey),
+                      xmax,
+                      column,
+                      picked: picked?.pubkey === person.pubkey,
+                      onOpen: () => onPick(person.pubkey),
+                      onPickTurn: pickTurn,
+                    }),
+                  ),
+                ),
+                h("div", { className: "po-aisle", "data-last": index === rows.length - 1 ? "" : undefined }),
               ),
             ),
           ),
-          h(
-            "aside",
-            { className: "po-lounge", "aria-label": "Lounge" },
-            h("p", { className: "text-caption text-subtle po-m0" }, "Lounge"),
-            !small && h(Art, { svg: loungeArt(dark, 50, 30), width: 50 * 4, height: 30 * 4, className: "po-loungeArt" }),
-            h(
-              "div",
-              { className: "po-people" },
-              idle.map((person) =>
-                h(Standing, {
-                  key: person.pubkey,
-                  person,
-                  move: moves.get(person.pubkey),
-                  now,
-                  today,
-                  dark,
-                  reduced,
-                  scale,
-                  spotRef: ref(spots, person.pubkey),
-                  onOpen: () => openAgent(person.pubkey),
-                }),
-              ),
-              !idle.length && h("p", { className: "text-caption text-subtle po-m0" }, "Everyone is at their desk."),
-            ),
-          ),
+          h(Lobby, { ...shared, people: lobby, kind, slim }),
           !reduced &&
-            [...moves.entries()]
-              .filter(([, move]) => move.phase !== "done")
-              .map(([pubkey, move]) => {
-                const person = people.find((one) => one.pubkey === pubkey);
-                return person && h(Walker, { key: `${pubkey}:${move.phase}:${move.at}`, person, phase: move.phase, dark, scale, path });
-              }),
+            [...walks.entries()].map(([pubkey, walk]) => {
+              const person = plan.byKey.get(pubkey);
+              return person && h(Walker, { key: `${pubkey}:${walk.at}`, person, walk, dark, scale, profile: profiles.get(pubkey) });
+            }),
+          cardPerson && !sheet && h(AgentCard, { person: cardPerson, profile: profiles.get(card.pubkey), dark, at: card.at, onClose: () => setCard(undefined) }),
         ),
         h(
           "p",
           { className: "po-foot text-caption text-subtle po-m0" },
           icon("info-circle", 13),
-          "Live from this device while Buzz is open. Click a desk to see its steps; click a person to open that agent.",
+          "Live from this device while Buzz is open. Click a desk to see its turns; click a person for their card.",
         ),
+        cardPerson && sheet && h("div", { className: "po-sheetRoom", "aria-hidden": true }),
       ),
+      cardPerson &&
+        sheet &&
+        h(
+          React.Fragment,
+          null,
+          h("div", { className: "po-scrim", onClick: () => setCard(undefined) }),
+          h(
+            "div",
+            { className: "po-sheetCard buzz-popover-popup", role: "dialog", "aria-label": cardPerson.name },
+            h("i", { className: "po-grab" }),
+            h(AgentCard, { person: cardPerson, profile: profiles.get(card.pubkey), dark, sheet: true, onClose: () => setCard(undefined) }),
+          ),
+        ),
       picked &&
         h(
           React.Fragment,
           null,
           sheet && h("div", { className: "po-scrim", onClick: onClose }),
           sheet
-            ? h(Panel, { person: picked, session, book, channels, now, today, dark, sheet, onClose })
+            ? h(Panel, { ...shared, person: picked, entry: plan.entries.get(picked.pubkey), sheet, picks, onTab: pickTurn, onClose, xmax })
             : h(
                 "div",
                 { className: "po-pwrap", style: { width: `${panelWidth}rem` } },
                 h(Grip, { width: panelWidth, onWidth: setPanelWidth }),
-                h(Panel, { person: picked, session, book, channels, now, today, dark, sheet, onClose }),
+                h(Panel, { ...shared, person: picked, entry: plan.entries.get(picked.pubkey), sheet, picks, onTab: pickTurn, onClose, xmax }),
               ),
         ),
     );
   }
 
-  // The live turn the bubble and monitor follow: the one with the newest tool
-  // call, else the newest.
-  function leadTurn(book, person) {
-    let lead;
-    let leadAt = -Infinity;
-    for (const turn of person.live) {
-      const at = book?.trail(turn.agent, turn.id)?.callAt ?? -Infinity;
-      if (!lead || at > leadAt) {
-        lead = turn;
-        leadAt = at;
-      }
-    }
-    return lead;
-  }
-
-  function Desk({ person, move, session, book, channels, now, today, dark, reduced, scale, small, picked, stationRef, onOpen }) {
-    const turn = leadTurn(book, person);
-    const trail = turn && book?.trail(turn.agent, turn.id);
-    const more = person.live.length - 1;
+  function Desk(props) {
+    const { entry, plan, dark, reduced, scale, small, now, today, book, session, channels, profiles, settings, xmax, column, picked, walking, anchorRef, onOpen, onPickTurn, onCard } = props;
+    const { person, main } = entry;
+    const turn = main?.turn;
+    const trail = main?.trail;
     const line = useRootLine(session, turn?.channelId, turn?.root);
     const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
-    const where = [...new Set(person.live.map((live) => channelName(channels, live.channelId)).filter(Boolean))].join(", ");
-    const arriving = turn && move?.phase === "in" && !reduced;
-    const seated = turn && !arriving;
-    let state;
-    if (seated) state = turn.state === "unknown" ? "unknown" : "working";
-    else if (!turn && move?.phase === "done") state =
-        move.outcome === "error" ? "failed" : move.outcome === "stopped" ? "stopped" : move.outcome === "unknown" ? "unknown" : "done";
-    else if (!turn && person.mark) state = person.mark;
-    else state = "empty";
-    const typing = seated && state === "working" && typingStep(trail?.latest);
-    const caption = turn ? where || "In a turn" : restingLine(person, today);
-    const art = (sprite) => deskArt(state, dark, look, sprite);
-    const width = 60 * scale;
-    const height = 46 * scale;
+    const pronoun = profiles.get(person.pubkey)?.pronoun;
+    const here = entry.loc.kind === "desk" && !walking(person.pubkey);
+    const pose = here ? entry.pose : undefined;
+    const shown = entry.rest.slice(0, xmax);
+    const extra = shown.length;
+    const art = (sprite) => deskArt({ state: entry.state, dark, look, pronoun, pose: sprite, extra, helpers: here && entry.live ? entry.helpers : 0 });
+    const width = deskWidth(extra) * scale;
+    const height = DESK_H * scale;
+    const typing = pose === "type" && typingStep(trail?.latest);
+    const visitors = plan.visitorsAt.get(person.pubkey) ?? [];
+    const beside = visitors.find((visit) => !visit.queued);
+    const line_ = visitors.filter((visit) => visit.queued);
+    const manager = settings.managers.includes(person.pubkey);
+    return h(
+      "div",
+      { className: "po-desk", "data-picked": picked ? "" : undefined, "data-queue": line_.length ? "" : undefined },
+      h(
+        "span",
+        { className: "po-bslot" },
+        entry.live && turn && h(Bubble, { key: turn.id, turn, step: trail?.latest, line, now, small, reduced }),
+      ),
+      h(
+        "span",
+        { className: "po-stationWrap", style: { "--s": scale } },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "po-station",
+            "aria-pressed": picked,
+            "aria-label": `${person.name}: ${entry.caption}. Show its turns`,
+            onClick: onOpen,
+            ref: here ? anchorRef(person.pubkey) : undefined,
+            "data-anchor": "seat",
+          },
+          pose === "type" || pose === "back"
+            ? h(
+                "span",
+                { className: "po-frames", "data-typing": typing && !reduced ? "" : undefined, "data-fade": reduced ? "" : undefined },
+                h(Art, { svg: art("back"), width, height }),
+                h(Art, { svg: art("type"), width, height, className: "po-frameB" }),
+              )
+            : h(Art, { svg: art(pose), width, height }),
+          entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], small }),
+        ),
+        shown.map((other, index) =>
+          h(
+            "button",
+            {
+              key: other.turn.id,
+              type: "button",
+              className: "po-xscreen",
+              "data-kind": other.status === "waiting" ? "wait" : undefined,
+              style: { left: `${(54 + MONITOR_W * index) * scale}px` },
+              "aria-label": `Show the ${channelName(channels, other.turn.channelId) || "other"} turn`,
+              title: `Show the ${channelName(channels, other.turn.channelId) || "other"} turn`,
+              onClick: () => onPickTurn(person.pubkey, other.turn.id),
+            },
+            other.status === "waiting"
+              ? h(Art, { svg: bellArt(), width: 8 * scale, height: Math.round(7.2 * scale) })
+              : h(
+                  React.Fragment,
+                  null,
+                  icon(STEP_ICONS[other.trail?.latest?.kind] ?? "dots", small ? 9 : 11),
+                  !small && h("span", null, stepParts(other.trail?.latest, other.turn)[1]),
+                  h("span", { className: "po-cursor" }),
+                ),
+          ),
+        ),
+        entry.rest.length > xmax &&
+          h(
+            "span",
+            { className: "po-xmore text-caption", style: { left: `${(53 + MONITOR_W * (xmax - 1) + 20) * scale}px` } },
+            `+${entry.rest.length - xmax}`,
+          ),
+        beside && h(Visitor, { ...props, visit: beside, side: column === 0 ? "right" : "left" }),
+        line_.length > 0 && h(Queue, { ...props, visits: line_, host: person }),
+      ),
+      h(
+        "span",
+        { className: "po-nameRow" },
+        h(
+          "button",
+          { type: "button", className: "po-name text-body-sm", onClick: (event) => onCard(person.pubkey, event.currentTarget), "aria-haspopup": "dialog" },
+          person.name,
+        ),
+        manager && h("span", { className: "po-mtag text-body-sm" }, icon("star", 11), "Manager"),
+      ),
+      h("span", { className: "po-cap text-caption text-subtle", "data-mark": entry.mark }, entry.caption),
+    );
+  }
+
+  // Someone at another agent's desk: briefing it, reporting, or checking
+  // in on a failed turn ("?").
+  function Visitor({ visit, side, dark, scale, plan, profiles, walking, anchorRef, onCard }) {
+    const person = plan.byKey.get(visit.who);
+    const look = React.useMemo(() => looks(visit.who), [visit.who]);
+    const pronoun = profiles.get(visit.who)?.pronoun;
+    const check = visit.kind === "check";
+    const rows = check ? LEAN : BIG_FRONT;
+    return h(
+      "span",
+      { className: "po-visitor", "data-side": side, "data-check": check ? "" : undefined, "data-away": walking(visit.who) ? "" : undefined },
+      h(
+        "span",
+        { className: "po-bubble po-say text-caption", "data-check": check ? "" : undefined },
+        check ? h("b", null, "?") : h(React.Fragment, null, icon(visit.kind === "report" ? "git-pull-request" : "message-forward", 12), h("span", null, visit.line || "…")),
+      ),
+      h(
+        "button",
+        { type: "button", className: "po-person", ref: anchorRef(visit.who), "data-anchor": "figure", onClick: (event) => onCard(visit.who, event.currentTarget) },
+        h(Art, { svg: personArt(rows, dark, look, pronoun), width: rows[0].length * scale, height: (rows.length + 1) * scale }),
+        h("span", { className: "po-tag text-caption" }, icon(check ? "help" : "message-forward", 11), person?.name),
+      ),
+    );
+  }
+
+  // Reports that find a manager mid-turn line up at its desk, numbered,
+  // with a note in the aisle.
+  function Queue({ visits, host, dark, scale, small, plan, profiles, walking, anchorRef, onCard }) {
+    const first = visits[0];
+    return h(
+      "span",
+      { className: "po-queue", "data-small": small ? "" : undefined },
+      visits.map((visit, index) => {
+        const person = plan.byKey.get(visit.who);
+        return h(QueueSpot, { key: visit.who, visit, index, person, dark, scale, profiles, walking, anchorRef, onCard });
+      }),
+      h(
+        "span",
+        { className: "po-bubble po-qnote text-caption" },
+        h("b", null, icon("hand-stop", 12), `In line · ${visits.length} waiting at the desk`),
+        h("span", null, `${host.name} is mid-turn. Next up: ${plan.byKey.get(first.who)?.name}${first.line ? `, “${first.line}”` : ""}`),
+      ),
+    );
+  }
+
+  function QueueSpot({ visit, index, person, dark, scale, profiles, walking, anchorRef, onCard }) {
+    const look = React.useMemo(() => looks(visit.who), [visit.who]);
     return h(
       "button",
       {
         type: "button",
-        className: "po-desk",
-        "data-picked": picked ? "" : undefined,
-        "aria-pressed": picked,
-        onClick: onOpen,
-        "aria-label": `${person.name}: ${turn ? `working on ${line || "a turn"}` : caption}`,
+        className: "po-person po-qspot",
+        ref: anchorRef(visit.who),
+        "data-anchor": "figure",
+        "data-away": walking(visit.who) ? "" : undefined,
+        onClick: (event) => onCard(visit.who, event.currentTarget),
       },
-      h(
-        "span",
-        { className: "po-bslot" },
-        seated && h(Bubble, { key: turn.id, turn, step: trail?.latest, line, more, now, small, reduced }),
-      ),
-      h(
-        "span",
-        { ref: stationRef, className: "po-station", style: { "--s": scale }, "aria-hidden": true },
-        seated
-          ? h(
-              "span",
-              {
-                className: "po-frames",
-                "data-typing": typing && !reduced ? "" : undefined,
-                "data-fade": reduced && move?.phase === "in" ? "" : undefined,
-              },
-              h(Art, { svg: art(BIG_BACK), width, height }),
-              h(Art, { svg: art(BIG_BACK_TYPE), width, height, className: "po-frameB" }),
-            )
-          : h(Art, { svg: art(null), width, height }),
-        seated && state === "working" && h(Screen, { calls: trail?.calls ?? [], small }),
-        !turn &&
-          move?.phase === "done" &&
-          h(Art, {
-            svg: personArt(BIG_FRONT, dark, look),
-            width: 12 * scale,
-            height: 23 * scale,
-            className: "po-beside",
-            style: { left: `${40 * scale}px`, top: `${23 * scale}px` },
-          }),
-      ),
-      h("span", { className: "po-name text-body-sm" }, person.name),
-      h("span", { className: "po-cap text-caption text-subtle", "data-mark": turn ? undefined : person.mark }, caption),
+      h(Art, { svg: personArt(BIG_FRONT, dark, look, profiles.get(visit.who)?.pronoun), width: 12 * scale, height: 23 * scale }),
+      h("span", { className: "po-tag text-caption" }, h("b", { className: "po-qn" }, index + 1), person?.name),
     );
   }
 
-  function Bubble({ turn, step, line, more, now, small, reduced }) {
+  // The lobby: reception, then seats (sofa first, then armchairs), and
+  // anyone past the seats standing, spaced apart.
+  function Lobby({ people, kind, slim, small, dark, reduced, scale, now, today, profiles, walking, anchorRef, onCard }) {
+    const seats = SEATS[kind];
+    const sitting = people.slice(0, seats.length);
+    const standing = people.slice(seats.length);
+    const figure = (person, seat) =>
+      h(LobbyPerson, { key: person.pubkey, person, seat, dark, reduced, scale, now, today, profile: profiles.get(person.pubkey), walking, anchorRef, onCard });
+    const seating = h(
+      "div",
+      { className: "po-seats", style: { paddingTop: `${6 * scale}px` } },
+      h(Art, { svg: seatingArt(dark, kind), width: SEATING[kind] * scale, height: 36 * scale }),
+      sitting.map((person, index) => figure(person, seats[index])),
+    );
+    const spots = standing.length > 0 && h("div", { className: "po-spots" }, standing.map((person) => figure(person)));
+    return h(
+      "aside",
+      { className: "po-lobby", "data-small": small ? "" : undefined, "data-slim": slim ? "" : undefined, "aria-label": "Lobby" },
+      h("p", { className: "po-llabel text-caption text-subtle po-m0" }, "Lobby"),
+      small
+        ? h(
+            React.Fragment,
+            null,
+            h("div", { className: "po-lart po-lpair" }, h(Art, { svg: receptionArt(dark, false), width: 64 * scale, height: 28 * scale }), seating),
+            spots,
+          )
+        : h(
+            React.Fragment,
+            null,
+            h("div", { className: "po-lart" }, h(Art, { svg: receptionArt(dark, !slim), width: (slim ? 64 : 104) * scale, height: 28 * scale })),
+            spots,
+            h("div", { className: "po-lart", "data-end": spots ? undefined : "" }, seating),
+          ),
+    );
+  }
+
+  function LobbyPerson({ person, seat, dark, reduced, scale, now, today, profile, walking, anchorRef, onCard }) {
+    const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
+    const ended = person.latest?.endedAt;
+    const mug = !ended || now - ended >= MUG_MS;
+    const rows = seat ? (mug ? BIG_SIT_MUG : BIG_SIT) : mug ? BIG_MUG : BIG_FRONT;
+    const blink = seat ? (mug ? BIG_SIT_MUG_BLINK : BIG_SIT_BLINK) : mug ? BIG_MUG_BLINK : BIG_BLINK;
+    const width = 12 * scale;
+    const height = (rows.length + 1) * scale;
+    return h(
+      "button",
+      {
+        type: "button",
+        className: seat ? "po-person po-sitter" : "po-person",
+        style: seat ? { left: `${seat[0] * scale}px`, top: `${(seat[1] + 6) * scale}px` } : undefined,
+        "data-away": walking(person.pubkey) ? "" : undefined,
+        title: `${person.name}: ${restingLine(person, today)}`,
+        "aria-haspopup": "dialog",
+        onClick: (event) => onCard(person.pubkey, event.currentTarget),
+      },
+      h(
+        "span",
+        {
+          ref: anchorRef(person.pubkey),
+          "data-anchor": "lobby",
+          className: "po-frames",
+          "data-blink": reduced ? undefined : "",
+          style: { "--po-blink": `${4 + (look.seed % 2000) / 1000}s` },
+        },
+        h(Art, { svg: personArt(rows, dark, look, profile?.pronoun), width, height }),
+        !reduced && h(Art, { svg: personArt(blink, dark, look, profile?.pronoun), width, height, className: "po-frameB" }),
+      ),
+      h("span", { className: "po-tag text-caption" }, tagMark(person.mark), person.name),
+    );
+  }
+
+  // A figure walking from one spot to another, two frames at 4 a second.
+  function Walker({ person, walk, dark, scale, profile }) {
+    const element = React.useRef(null);
+    const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
+    const width = 12 * scale;
+    const height = 23 * scale;
+    React.useLayoutEffect(() => {
+      const target = element.current;
+      const points = walk.path;
+      if (!target || typeof target.animate !== "function") {
+        if (target) target.style.display = "none";
+        return;
+      }
+      const lengths = points.slice(1).map((point, index) => Math.hypot(point.x - points[index].x, point.y - points[index].y));
+      const total = lengths.reduce((sum, length) => sum + length, 0) || 1;
+      let run = 0;
+      const frames = points.map((point, index) => {
+        if (index) run += lengths[index - 1];
+        return { offset: run / total, transform: `translate(${point.x - width / 2}px, ${point.y - height}px)` };
+      });
+      const animation = target.animate(frames, { duration: walk.ms, fill: "forwards", easing: "linear" });
+      return () => animation.cancel();
+    }, []);
+    return h(
+      "span",
+      { ref: element, className: "po-walker", "aria-hidden": true },
+      h(
+        "span",
+        { className: "po-frames", "data-walking": "" },
+        h(Art, { svg: personArt(BIG_WALK1, dark, look, profile?.pronoun), width, height }),
+        h(Art, { svg: personArt(BIG_WALK2, dark, look, profile?.pronoun), width, height, className: "po-frameB" }),
+      ),
+      h("span", { className: "po-tag text-caption" }, icon("walk", 11), person.name),
+    );
+  }
+
+  // The click card: name, pronouns right under it, the role line below.
+  function AgentCard({ person, profile, dark, at, sheet, onClose }) {
+    const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
+    const ref = React.useRef(null);
+    React.useEffect(() => {
+      const onKey = (event) => {
+        if (event.key !== "Escape") return;
+        event.stopImmediatePropagation();
+        onClose();
+      };
+      const onDown = (event) => {
+        if (!sheet && ref.current && !ref.current.contains(event.target) && !event.target.closest?.(".po-name, .po-person")) onClose();
+      };
+      globalThis.addEventListener?.("keydown", onKey, true);
+      globalThis.addEventListener?.("pointerdown", onDown);
+      return () => {
+        globalThis.removeEventListener?.("keydown", onKey, true);
+        globalThis.removeEventListener?.("pointerdown", onDown);
+      };
+    }, [onClose, sheet]);
+    return h(
+      "div",
+      {
+        ref,
+        className: sheet ? "po-acard" : "po-acard buzz-popover-popup",
+        role: sheet ? undefined : "dialog",
+        "aria-label": sheet ? undefined : person.name,
+        "data-sheet": sheet ? "" : undefined,
+        style: at ? { left: `${at.x}px`, top: `${at.y + 10}px` } : undefined,
+      },
+      h("span", { className: "po-cav" }, h(Art, { svg: personArt(BIG_HEAD, dark, look, profile?.pronoun), width: 36, height: 27 })),
+      h(
+        "span",
+        { className: "po-cid" },
+        h("b", { className: "text-body" }, person.name),
+        profile?.pronouns && h("span", { className: "text-caption text-subtle" }, profile.pronouns),
+        profile?.role ? h("span", { className: "text-body-sm" }, profile.role) : h("span", { className: "text-body-sm text-subtle" }, "No role set"),
+      ),
+    );
+  }
+
+  // The live turn a desk's bubble and main monitor follow by default: the
+  // one with the newest tool call, else the newest.
+  function Bubble({ turn, step, line, now, small, reduced }) {
     const elapsed = h("span", { className: "po-el" }, clock(now - turn.start));
     const [glyph, verb, rest] = stepParts(step, turn);
     const stepKey = step ? `${step.call ?? ""}:${step.at}` : "none";
@@ -625,7 +1013,6 @@ export function apply(ctx) {
         rest && h("span", { className: "po-ell" }, rest),
         elapsed,
       ),
-      more > 0 && h("span", { className: "po-more" }, `+${more} turn${more === 1 ? "" : "s"}`),
     );
   }
 
@@ -649,61 +1036,146 @@ export function apply(ctx) {
     );
   }
 
-  function Standing({ person, move, now, today, dark, reduced, scale, spotRef, onOpen }) {
-    const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
-    const ended = person.latest?.endedAt;
-    const mug = !ended || now - ended >= MUG_MS;
-    const away = move && (move.phase === "done" || (move.phase === "out" && !reduced));
-    const width = 12 * scale;
-    const height = 23 * scale;
-    return h(
-      "button",
-      {
-        type: "button",
-        className: "po-person",
-        "data-away": away ? "" : undefined,
-        "data-fade": reduced && move?.phase === "out" ? "" : undefined,
-        onClick: onOpen,
-        title: `${person.name}: ${restingLine(person, today)}`,
-      },
-      h(
-        "span",
-        { ref: spotRef, className: "po-frames", "data-blink": reduced ? undefined : "", style: { "--po-blink": `${4 + (look.seed % 2000) / 1000}s` } },
-        h(Art, { svg: personArt(mug ? BIG_MUG : BIG_FRONT, dark, look), width, height }),
-        !reduced && h(Art, { svg: personArt(mug ? BIG_MUG_BLINK : BIG_BLINK, dark, look), width, height, className: "po-frameB" }),
-      ),
-      h("span", { className: "po-tag text-caption" }, tagMark(person.mark), person.name),
-    );
-  }
+  // ---- Office settings -------------------------------------------------------
 
-  // A figure walking between the lounge and a desk, two frames at 8 a second.
-  function Walker({ person, phase, dark, scale, path }) {
-    const element = React.useRef(null);
-    const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
-    const width = 12 * scale;
-    const height = 23 * scale;
-    React.useLayoutEffect(() => {
-      const target = element.current;
-      const points = path(person.pubkey, phase);
-      if (!target || !points || typeof target.animate !== "function") {
-        if (target) target.style.display = "none";
-        return;
-      }
-      const lengths = points.slice(1).map((point, index) => Math.hypot(point.x - points[index].x, point.y - points[index].y));
-      const total = lengths.reduce((sum, length) => sum + length, 0) || 1;
-      let run = 0;
-      const frames = points.map((point, index) => {
-        if (index) run += lengths[index - 1];
-        return { offset: run / total, transform: `translate(${point.x - width / 2}px, ${point.y - height}px)` };
-      });
-      const animation = target.animate(frames, { duration: WALK_MS, fill: "forwards", easing: "linear" });
-      return () => animation.cancel();
-    }, []);
+  function Settings({ people, settings, onChange, dark, small, onClose }) {
+    const [open, setOpen] = React.useState();
+    const ref = React.useRef(null);
+    React.useEffect(() => {
+      const onKey = (event) => {
+        if (event.key !== "Escape") return;
+        // Before the panel's listener: one Escape closes one layer.
+        event.stopImmediatePropagation();
+        if (open) setOpen(undefined);
+        else onClose();
+      };
+      const onDown = (event) => {
+        if (ref.current && !ref.current.contains(event.target) && !event.target.closest?.(".po-gear")) onClose();
+      };
+      globalThis.addEventListener?.("keydown", onKey, true);
+      globalThis.addEventListener?.("pointerdown", onDown);
+      return () => {
+        globalThis.removeEventListener?.("keydown", onKey, true);
+        globalThis.removeEventListener?.("pointerdown", onDown);
+      };
+    }, [open, onClose]);
+    const byKey = new Map(people.map((person) => [person.pubkey, person]));
+    const chosen = settings.managers.filter((pubkey) => byKey.has(pubkey));
+    const toggle = (pubkey) =>
+      onChange({ managers: settings.managers.includes(pubkey) ? settings.managers.filter((one) => one !== pubkey) : [...settings.managers, pubkey] });
+    const head = (pubkey) => h("span", { className: "po-av" }, h(Art, { svg: personArt(BIG_HEAD, dark, looks(pubkey)), width: 18, height: 14 }));
+    const leave = LEAVE_CHOICES.find((choice) => choice.min === settings.leave) ?? LEAVE_CHOICES[1];
     return h(
-      "span",
-      { ref: element, className: "po-walker po-frames", "data-walking": "", "aria-hidden": true },
-      h(Art, { svg: personArt(BIG_WALK1, dark, look), width, height }),
-      h(Art, { svg: personArt(BIG_WALK2, dark, look), width, height, className: "po-frameB" }),
+      "div",
+      { ref, className: "po-settings buzz-popover-popup", role: "dialog", "aria-label": "Office settings", "data-small": small ? "" : undefined },
+      h("p", { className: "text-body po-m0" }, h("b", null, "Office settings")),
+      h(
+        "div",
+        { className: "po-setrow" },
+        h(
+          "div",
+          { className: "po-setl" },
+          h("b", { className: "text-body-sm", id: "po-mgr-label" }, "Managers"),
+          h("span", { className: "text-caption text-subtle" }, "Each gets a Manager tag on its desk. Briefings leave from its desk, and reports walk to it."),
+        ),
+        h(
+          "div",
+          { className: "po-select", "data-open": open === "mgr" ? "" : undefined },
+          chosen.map((pubkey) =>
+            h(
+              "span",
+              { key: pubkey, className: "po-chip text-body-sm" },
+              head(pubkey),
+              byKey.get(pubkey).name,
+              h("button", { type: "button", "aria-label": `Remove ${byKey.get(pubkey).name}`, onClick: () => toggle(pubkey) }, icon("x", 16)),
+            ),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "po-selectBtn",
+              role: "combobox",
+              "aria-expanded": open === "mgr",
+              "aria-labelledby": "po-mgr-label",
+              onClick: () => setOpen(open === "mgr" ? undefined : "mgr"),
+            },
+            !chosen.length && h("span", { className: "text-body-sm text-subtle" }, "No managers"),
+            h("span", { className: "po-caret" }, icon("chevron-down", 14)),
+          ),
+          open === "mgr" &&
+            h(
+              "ul",
+              { className: "po-menu", role: "listbox", "aria-multiselectable": true, "aria-labelledby": "po-mgr-label" },
+              people.map((person) =>
+                h(
+                  "li",
+                  {
+                    key: person.pubkey,
+                    role: "option",
+                    tabIndex: 0,
+                    className: "text-body-sm",
+                    "aria-selected": chosen.includes(person.pubkey),
+                    onClick: () => toggle(person.pubkey),
+                    onKeyDown: (event) => (event.key === "Enter" || event.key === " ") && (event.preventDefault(), toggle(person.pubkey)),
+                  },
+                  h("i", { className: "po-check" }, chosen.includes(person.pubkey) && icon("check", 12)),
+                  head(person.pubkey),
+                  person.name,
+                ),
+              ),
+            ),
+        ),
+      ),
+      h(
+        "div",
+        { className: "po-setrow" },
+        h(
+          "div",
+          { className: "po-setl" },
+          h("b", { className: "text-body-sm", id: "po-leave-label" }, "Leave desk after"),
+          h("span", { className: "text-caption text-subtle" }, "An idle agent dozes at its desk, then walks to the lobby this long after its last activity. Managers too."),
+        ),
+        h(
+          "div",
+          { className: "po-select", "data-open": open === "leave" ? "" : undefined },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "po-selectBtn",
+              role: "combobox",
+              "aria-expanded": open === "leave",
+              "aria-labelledby": "po-leave-label",
+              onClick: () => setOpen(open === "leave" ? undefined : "leave"),
+            },
+            h("span", { className: "text-body-sm" }, leave.label),
+            h("span", { className: "po-caret" }, icon("chevron-down", 14)),
+          ),
+          open === "leave" &&
+            h(
+              "ul",
+              { className: "po-menu", role: "listbox", "aria-labelledby": "po-leave-label" },
+              LEAVE_CHOICES.map((choice) =>
+                h(
+                  "li",
+                  {
+                    key: choice.label,
+                    role: "option",
+                    tabIndex: 0,
+                    className: "text-body-sm",
+                    "aria-selected": choice === leave,
+                    onClick: () => (onChange({ leave: choice.min }), setOpen(undefined)),
+                    onKeyDown: (event) =>
+                      (event.key === "Enter" || event.key === " ") && (event.preventDefault(), onChange({ leave: choice.min }), setOpen(undefined)),
+                  },
+                  h("i", { className: "po-check" }, choice === leave && icon("check", 14)),
+                  `${choice.label}${choice.min === LEAVE_DEFAULT ? " (default)" : ""}`,
+                ),
+              ),
+            ),
+        ),
+      ),
     );
   }
 
@@ -779,37 +1251,37 @@ export function apply(ctx) {
     );
   }
 
-  function Panel({ person, session, book, channels, now, today, dark, sheet, onClose }) {
+  // One agent's turns as tabs, each with a drawing of its desk on that turn
+  // and its steps. Ended turns keep their tab while they're recent.
+  function Panel({ person, entry, plan, session, book, channels, now, today, dark, sheet, picks, profiles, settings, small, xmax, onTab, onClose }) {
     const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
-    const lead = leadTurn(book, person);
+    const pronoun = profiles.get(person.pubkey)?.pronoun;
+    const tabs = panelTabs(person, book, settings, now, today);
+    const selected = tabs.find((tab) => tab.turn.id === picks.get(person.pubkey)) ?? tabs.find((tab) => tab.turn.id === entry?.main?.turn.id) ?? tabs[0];
+    const live = person.live.length;
     const where = [...new Set(person.live.map((turn) => channelName(channels, turn.channelId)).filter(Boolean))].join(", ");
-    const state = person.live.length
-      ? [person.live.length === 1 ? "In a turn" : `In ${person.live.length} turns`, where].filter(Boolean).join(" · ")
-      : restingLine(person, today);
+    const state = live ? [live === 1 ? "In a turn" : `In ${live} turns`, where].filter(Boolean).join(" · ") : restingLine(person, today);
     React.useEffect(() => {
       const onKey = (event) => event.key === "Escape" && onClose();
       globalThis.addEventListener?.("keydown", onKey);
       return () => globalThis.removeEventListener?.("keydown", onKey);
     }, [onClose]);
+    const dupes = new Map();
+    for (const tab of tabs) dupes.set(tab.turn.channelId, (dupes.get(tab.turn.channelId) ?? 0) + 1);
     return h(
       "aside",
       { className: "po-panel", "data-sheet": sheet ? "" : undefined, "aria-label": `${person.name}'s activity` },
       h(
         "div",
         { className: "po-phead" },
-        h("span", { className: "po-avatar" }, h(Art, { svg: personArt(BIG_HEAD, dark, look), width: 12 * 3, height: 9 * 3 })),
-        h(
-          "div",
-          { className: "po-pwho" },
-          h("b", { className: "text-body" }, person.name),
-          h("span", { className: "text-caption text-subtle po-ell" }, state),
-        ),
+        h("span", { className: "po-avatar" }, h(Art, { svg: personArt(BIG_HEAD, dark, look, pronoun), width: 12 * 3, height: 9 * 3 })),
+        h("div", { className: "po-pwho" }, h("b", { className: "text-body" }, person.name), h("span", { className: "text-caption text-subtle po-ell" }, state)),
         h(IconButton, { label: "Close", onClick: onClose }, icon("x", 16)),
       ),
       h(
         "div",
         { className: "po-acts" },
-        lead &&
+        selected &&
           h(
             "button",
             {
@@ -819,9 +1291,9 @@ export function apply(ctx) {
               "data-variant": "subtle",
               "data-size": "sm",
               "data-button-shape": "capsule",
-              onClick: () => openThread(lead),
+              onClick: () => openThread(selected.turn),
             },
-            h("span", { className: "buzz-button-label po-bl" }, icon("message-circle", 14), lead.root ? "Open thread" : "Open channel"),
+            h("span", { className: "buzz-button-label po-bl" }, icon("message-circle", 14), selected.turn.root ? "Open thread" : "Open channel"),
           ),
         h(
           "button",
@@ -837,31 +1309,126 @@ export function apply(ctx) {
           h("span", { className: "buzz-button-label po-bl" }, icon("user", 14), "Open in Agents"),
         ),
       ),
-      h(
-        "div",
-        { className: "po-cards" },
-        person.live.length
-          ? person.live.map((turn) => h(TurnCard, { key: turn.id, turn, session, book, channels, now }))
-          : h("p", { className: "text-body-sm text-subtle po-m0" }, "Not in a turn. Its steps show here while it works."),
-      ),
+      tabs.length > 1 &&
+        h(TabStrip, { tabs, selected, session, channels, dupes, sheet, onSelect: (tab) => onTab(person.pubkey, tab.turn.id) }),
+      selected
+        ? h(
+            "div",
+            { className: "po-tpanel", role: tabs.length > 1 ? "tabpanel" : undefined },
+            h(PanelDesk, { tab: selected, entry, dark, look, pronoun, small, xmax }),
+            h(TurnCard, { tab: selected, session, book, channels, now }),
+          )
+        : h("p", { className: "text-body-sm text-subtle po-m0" }, "Not in a turn. Its steps show here while it works."),
     );
   }
 
-  function TurnCard({ turn, session, book, channels, now }) {
+  // The panel's drawing of the desk on one turn: that turn on the main
+  // monitor, its helpers, the desk as long as it is on the floor.
+  function PanelDesk({ tab, entry, dark, look, pronoun, small, xmax }) {
+    const scale = small ? 2 : 3;
+    const extra = Math.min(xmax, entry?.rest.length ?? 0);
+    const status = tab.status;
+    const state = status === "working" || status === "waiting" || status === "unknown" || status === "failed" || status === "stopped" ? status : status === "done" ? "done" : "empty";
+    const pose = status === "working" || status === "unknown" ? "back" : status === "waiting" ? "front" : undefined;
+    const helpers = status === "working" ? helperCount(tab.trail) : 0;
+    const svg = deskArt({ state, dark, look, pronoun, pose, extra, bare: true, helpers });
+    return h(
+      "div",
+      { className: "po-pdesk" },
+      h(
+        "span",
+        { className: "po-station", style: { "--s": scale }, "aria-hidden": true },
+        h(Art, { svg, width: deskWidth(extra) * scale, height: DESK_H * scale }),
+        status === "working" && h(Screen, { calls: tab.trail?.calls ?? [], small }),
+      ),
+      helpers > 0 && h("span", { className: "text-caption text-subtle" }, plural(helpers, "helper")),
+    );
+  }
+
+  function TabStrip({ tabs, selected, session, channels, dupes, sheet, onSelect }) {
+    const strip = React.useRef(null);
+    const [ends, setEnds] = React.useState({ left: false, right: false });
+    const measure = React.useCallback(() => {
+      const element = strip.current;
+      if (!element) return;
+      const left = element.scrollLeft > 1;
+      const right = element.scrollLeft + element.clientWidth < element.scrollWidth - 1;
+      setEnds((current) => (current.left === left && current.right === right ? current : { left, right }));
+    }, []);
+    React.useLayoutEffect(() => {
+      measure();
+      const element = strip.current;
+      if (!element || typeof ResizeObserver !== "function") return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }, [measure, tabs.length]);
+    React.useEffect(() => {
+      strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }, [selected?.turn.id]);
+    const by = (delta) => strip.current?.scrollBy({ left: delta, behavior: "smooth" });
+    const keys = (event) => {
+      const index = tabs.indexOf(selected);
+      const next = event.key === "ArrowRight" ? tabs[index + 1] : event.key === "ArrowLeft" ? tabs[index - 1] : undefined;
+      if (!next) return;
+      event.preventDefault();
+      onSelect(next);
+      requestAnimationFrame(() => strip.current?.querySelector('[aria-selected="true"]')?.focus());
+    };
+    return h(
+      "div",
+      { className: "po-tabwrap", "data-left": ends.left ? "" : undefined, "data-right": ends.right ? "" : undefined, "data-sheet": sheet ? "" : undefined },
+      ends.left && h("button", { type: "button", className: "po-tmore", "aria-label": "Earlier turns", onClick: () => by(-160) }, icon("chevron-left", 14)),
+      h(
+        "div",
+        { ref: strip, className: "po-tstrip", role: "tablist", "aria-label": "Turns", onScroll: measure, onKeyDown: keys },
+        tabs.map((tab) =>
+          h(
+            "button",
+            {
+              key: tab.turn.id,
+              type: "button",
+              role: "tab",
+              className: "po-tab text-body-sm",
+              "aria-selected": tab === selected,
+              tabIndex: tab === selected ? 0 : -1,
+              onClick: () => onSelect(tab),
+            },
+            h("i", { className: "po-tdot", "data-status": tab.status, role: "img", "aria-label": TAB_WORDS[tab.status] }),
+            h(TabLabel, { tab, session, channels, twin: (dupes.get(tab.turn.channelId) ?? 0) > 1 }),
+          ),
+        ),
+      ),
+      ends.right && h("button", { type: "button", className: "po-tmore", "aria-label": "More turns", onClick: () => by(160) }, icon("chevron-right", 14)),
+    );
+  }
+
+  // A tab's name: the channel, and the thread's first words when two turns
+  // share a channel.
+  function TabLabel({ tab, session, channels, twin }) {
+    const line = useRootLine(session, twin ? tab.turn.channelId : undefined, twin ? tab.turn.root : undefined);
+    const name = channelName(channels, tab.turn.channelId) || (tab.turn.root ? "Thread" : "Turn");
+    const words = twin && line ? line.split(": ").at(-1).split(/\s+/).slice(0, 2).join(" ") : "";
+    return h(React.Fragment, null, name, words && h("span", { className: "po-tsub" }, `· ${words}`));
+  }
+
+  function TurnCard({ tab, session, book, channels, now }) {
+    const { turn, status } = tab;
     const line = useRootLine(session, turn.channelId, turn.root);
     const calls = [...(book?.trail(turn.agent, turn.id)?.calls ?? [])].reverse();
-    const unknown = turn.state === "unknown";
+    const head = TURN_HEADS[status] ?? TURN_HEADS.working;
+    const end = turn.endedAt ?? now;
     return h(
       "article",
       { className: "po-card" },
       h(
         "div",
-        { className: "text-body po-cardHead", "data-status": unknown ? "unknown" : "working" },
-        icon(unknown ? "help-circle" : "dots", 16),
-        h("span", { className: "po-cardState" }, unknown ? "Status unknown" : "Working"),
+        { className: "text-body po-cardHead", "data-status": status },
+        icon(head[0], 16),
+        h("span", { className: "po-cardState" }, head[1]),
         channelName(channels, turn.channelId) && h("span", { className: "po-cardState" }, channelName(channels, turn.channelId)),
         h("span", { className: "po-cardSubject" }, `· ${line || (turn.root ? "Thread" : "Outside a thread")}`),
-        h("span", { className: "po-cardMeta" }, clock(now - turn.start)),
+        h("span", { className: "po-cardMeta" }, clock(end - turn.start)),
       ),
       calls.length > 0 && h("p", { className: "text-body po-session" }, "Newest first"),
       calls.map((call, index) => {
@@ -874,8 +1441,10 @@ export function apply(ctx) {
           h("time", { className: "text-body po-callAt" }, shortTime(call.at)),
         );
       }),
+      turn.endedAt && !calls.length && h("p", { className: "text-body-sm text-subtle po-m0" }, "Its steps are kept only while it runs."),
     );
   }
+
 
   // ---- Day -------------------------------------------------------------------
 
@@ -1239,8 +1808,8 @@ export function apply(ctx) {
 
   // A failed agent keeps a red ! on its name tag; a stopped one a grey square.
   function tagMark(mark) {
-    if (mark === "failed") return h("b", { className: "po-tagMark", "data-mark": "failed", "aria-label": "Failed" }, "!");
-    if (mark === "stopped") return h("span", { className: "po-tagMark", "data-mark": "stopped", "aria-label": "Stopped" }, icon("square", 11));
+    if (mark === "failed") return h("b", { className: "po-tagMark", "data-mark": "failed", role: "img", "aria-label": "Failed" }, "!");
+    if (mark === "stopped") return h("span", { className: "po-tagMark", "data-mark": "stopped", role: "img", "aria-label": "Stopped" }, icon("square", 11));
     return null;
   }
 
@@ -1270,6 +1839,215 @@ export function apply(ctx) {
     )}`,
     component: Office,
   });
+}
+
+// ---- The floor plan --------------------------------------------------------------
+// Where everyone is and what each desk shows, from the turns, the visits,
+// who waits on the viewer and the office settings. Pure: the view draws it.
+
+const LEAVE_CHOICES = [
+  { min: 5, label: "5 min" },
+  { min: 15, label: "15 min" },
+  { min: 30, label: "30 min" },
+  { min: 60, label: "60 min" },
+  { min: 0, label: "Never" },
+];
+const LEAVE_DEFAULT = 15;
+const TAB_WORDS = { working: "Working", waiting: "Waiting on you", failed: "Failed", stopped: "Stopped", done: "Done", unknown: "Status unknown" };
+const TURN_HEADS = {
+  working: ["dots", "Working"],
+  waiting: ["bell", "Waiting on you"],
+  failed: ["x", "Failed"],
+  stopped: ["square", "Stopped"],
+  done: ["check", "Done"],
+  unknown: ["help-circle", "Status unknown"],
+};
+
+function cleanSettings(raw) {
+  const value = object(raw) ?? {};
+  const managers = Array.isArray(value.managers) ? [...new Set(value.managers.filter((one) => typeof one === "string" && /^[0-9a-f]{64}$/.test(one)))] : [];
+  const leave = LEAVE_CHOICES.some((choice) => choice.min === value.leave) ? value.leave : LEAVE_DEFAULT;
+  return { managers, leave };
+}
+
+// The card fields an agent writes to its own kind 0 profile: `role` (a
+// line) and `pronouns` ("she/her", "he/him", "they/them" or its own words).
+function profileCard(profiles, pubkey) {
+  let content;
+  try {
+    content = object(JSON.parse(profiles?.event?.(pubkey)?.content ?? "null"));
+  } catch {}
+  const role = firstLine(str(content?.role)).slice(0, 80);
+  const pronouns = firstLine(str(content?.pronouns)).slice(0, 24);
+  const word = pronouns.toLowerCase().split(/[\s/,]+/)[0];
+  const pronoun = word === "she" || word === "he" || word === "they" ? word : undefined;
+  return { role, pronouns, pronoun };
+}
+
+const stamp = (message) => message.createdAtMs ?? (message.createdAt ?? 0) * 1000;
+
+// When the agent's last message in these mentions the viewer and the viewer
+// hasn't written since, its time; else undefined.
+function askedSince(messages, agent, viewer) {
+  let asked;
+  for (const message of messages.filter(Boolean).sort((a, b) => stamp(a) - stamp(b))) {
+    if (message.authorId === agent) asked = message.mentions?.includes(viewer) ? stamp(message) : undefined;
+    else if (message.authorId === viewer) asked = undefined;
+  }
+  return asked;
+}
+
+const messageLine = (content) =>
+  firstLine(str(content))
+    .replace(/nostr:(npub|nprofile)1[0-9a-z]+/g, "@…")
+    .slice(0, 140);
+
+// How one turn stands: live (working, waiting on an approval, gone quiet)
+// or how it ended.
+function turnStatus(turn, trail) {
+  if (turn.endedAt) return turn.outcome === "error" ? "failed" : turn.outcome === "stopped" ? "stopped" : turn.outcome === "unknown" ? "unknown" : "done";
+  if (trail?.asking) return "waiting";
+  return turn.state === "unknown" ? "unknown" : "working";
+}
+
+// The turn a desk follows by default: the one with the newest tool call,
+// else the newest.
+function leadOf(turns) {
+  let lead;
+  for (const one of turns) if (!lead || (one.trail?.callAt ?? -Infinity) > (lead.trail?.callAt ?? -Infinity)) lead = one;
+  return lead;
+}
+
+function floorPlan({ people, book, visits, asking, settings, channels, now, today, picks }) {
+  const managers = new Set(settings.managers);
+  const leaveMs = settings.leave ? settings.leave * 60_000 : Infinity;
+  const entries = new Map();
+  const byKey = new Map(people.map((person) => [person.pubkey, person]));
+  for (const person of people) {
+    const turns = person.live.map((turn) => {
+      const trail = book?.trail(turn.agent, turn.id);
+      return { turn, trail, status: turnStatus(turn, trail) };
+    });
+    const main = turns.find((one) => one.turn.id === picks.get(person.pubkey)) ?? leadOf(turns);
+    const rest = turns.filter((one) => one !== main);
+    const helpers = turns.reduce((sum, one) => sum + helperCount(one.trail), 0);
+    const live = turns.length > 0;
+    const askedAt = live ? undefined : asking.get(person.pubkey);
+    const waiting = live ? turns.every((one) => one.status === "waiting") : askedAt !== undefined;
+    const ended = person.latest?.endedAt;
+    const fresh = !live && ended && person.latest.outcome === "ended" && now - ended < DONE_MS;
+    const state = live ? main.status : waiting ? "waiting" : person.mark ?? (fresh ? "done" : "empty");
+    const dozing = !live && !waiting && !!ended && now - ended < leaveMs;
+    const pose = waiting ? "front" : live ? (main.status === "unknown" ? "back" : "type") : dozing ? "doze" : undefined;
+    let caption;
+    if (waiting) caption = "Waiting on you";
+    else if (live) {
+      const where = [...new Set(person.live.map((turn) => channelName(channels, turn.channelId)).filter(Boolean))].join(", ");
+      caption = [where || "In a turn", turns.length > 1 && `${turns.length} turns`, helpers > 0 && plural(helpers, "helper")].filter(Boolean).join(" · ");
+    } else caption = `${restingLine(person, today)}${dozing ? " · dozing" : ""}`;
+    entries.set(person.pubkey, {
+      person,
+      main,
+      rest,
+      helpers,
+      live,
+      waiting,
+      state,
+      pose,
+      caption,
+      mark: waiting ? "waiting" : !live && person.mark === "failed" ? "failed" : undefined,
+      loc: live || waiting || dozing ? { kind: "desk" } : { kind: "lobby" },
+    });
+  }
+  // Visits, oldest first: one beside each desk, the rest in line. A report
+  // to a manager in a turn lines up; a manager visiting a failed agent
+  // checks in.
+  const visitorsAt = new Map();
+  const queued = new Set();
+  for (const visit of [...visits.values()].sort((a, b) => a.since - b.since)) {
+    const to = visit.targets[visit.index];
+    const visitor = entries.get(visit.who);
+    const host = entries.get(to);
+    if (!visitor || !host || to === visit.who) continue;
+    const kind = managers.has(visit.who) && !host.live && host.person.mark === "failed" ? "check" : managers.has(to) && !managers.has(visit.who) ? "report" : "brief";
+    const list = visitorsAt.get(to) ?? [];
+    const inLine = (kind === "report" && host.live) || list.some((one) => !one.queued);
+    list.push({ ...visit, to, kind, queued: inLine });
+    visitorsAt.set(to, list);
+    if (inLine) queued.add(visit.who);
+    visitor.loc = { kind: inLine ? "queue" : "visit", to };
+    visitor.caption =
+      kind === "check" ? `Checking in on ${host.person.name}` : inLine ? `In line at ${host.person.name}'s desk` : `At ${host.person.name}'s desk`;
+    visitor.mark = undefined;
+  }
+  return { entries, byKey, visitorsAt, queued };
+}
+
+// The tabs in an agent's panel: its live turns and the ones that ended
+// lately (within "Leave desk after", at least 15 min; today for Never),
+// oldest first, eight at most.
+function panelTabs(person, book, settings, now, today) {
+  const since = settings.leave ? now - Math.max(settings.leave, 15) * 60_000 : today;
+  const turns = person.turns.filter((turn) => person.live.includes(turn) || (turn.endedAt && turn.endedAt >= since));
+  return turns
+    .sort((a, b) => b.start - a.start)
+    .slice(0, 8)
+    .sort((a, b) => a.start - b.start)
+    .map((turn) => {
+      const trail = book?.trail(turn.agent, turn.id);
+      return { turn, trail, status: turnStatus(turn, trail) };
+    });
+}
+
+// ---- Walking ---------------------------------------------------------------------
+
+const placeKey = (loc) => (loc ? `${loc.kind}${loc.to ? `:${loc.to}` : ""}` : "");
+
+// The aisles and walkway of a drawn room, in room pixels.
+function roomGeometry(roomElement, box, small) {
+  const floor = roomElement.querySelector(".po-floor")?.getBoundingClientRect();
+  const aisles = roomElement.querySelectorAll(".po-aisle");
+  const lastRect = aisles[aisles.length - 1]?.getBoundingClientRect();
+  const lastAisle = lastRect ? lastRect.bottom - box.top - 6 : (floor?.bottom ?? box.bottom) - box.top - 6;
+  const left = (floor?.left ?? box.left) - box.left;
+  const right = (floor?.right ?? box.right) - box.left;
+  return { small, lastAisle, walkway: small ? left + WALKWAY_PX / 2 : right - 16, lobbyDoor: right - 4 };
+}
+
+const aisleBelow = (row, box) => {
+  const aisle = row?.nextElementSibling;
+  return aisle?.classList.contains("po-aisle") ? aisle.getBoundingClientRect().bottom - box.top - 6 : undefined;
+};
+
+// Where a figure stands: its feet, the aisle it steps into, and for the
+// lobby the door it comes in by.
+function measureAnchor(element, box, geometry, scale) {
+  const rect = element.getBoundingClientRect();
+  if (!rect.width) return undefined;
+  const kind = element.dataset.anchor;
+  if (kind === "seat") {
+    const point = { x: rect.left - box.left + 30 * scale, y: rect.top - box.top + 46 * scale };
+    return { point, aisle: aisleBelow(element.closest(".po-row"), box) ?? point.y };
+  }
+  const point = { x: rect.left - box.left + rect.width / 2, y: rect.bottom - box.top };
+  if (kind === "lobby")
+    return {
+      point,
+      aisle: geometry.lastAisle,
+      door: geometry.small ? { x: point.x, y: geometry.lastAisle } : { x: geometry.lobbyDoor, y: geometry.lastAisle },
+    };
+  return { point, aisle: aisleBelow(element.closest(".po-row"), box) ?? point.y };
+}
+
+// Down to the aisle, along it, up or down the walkway to the other aisle,
+// along that one and in.
+function route(from, to, geometry) {
+  const a = from.door ?? { x: from.point.x, y: from.aisle };
+  const b = to.door ?? { x: to.point.x, y: to.aisle };
+  const out = [from.point, a];
+  if (Math.abs(a.y - b.y) > 2) out.push({ x: geometry.walkway, y: a.y }, { x: geometry.walkway, y: b.y });
+  out.push(b, to.point);
+  return out;
 }
 
 // ---- Who is in the office ------------------------------------------------------
@@ -1479,19 +2257,33 @@ function createLedger(viewer) {
       turn.endedAt ??= at;
       turn.outcome = "error";
       trails.delete(id);
-    } else if (kind === "acp_read" && str(payload.method) === "session/update" && !turn.endedAt) {
+    } else if ((kind === "acp_read" || kind === "acp_write") && !turn.endedAt) {
+      const method = str(payload.method);
+      const trailFor = () => {
+        let trail = trails.get(id);
+        if (!trail) {
+          trail = { calls: [], latest: undefined, callAt: undefined, asking: undefined };
+          trails.set(id, trail);
+        }
+        return trail;
+      };
+      // An approval prompt waits on the owner until it is answered.
+      if (kind === "acp_read" && method === "session/request_permission") {
+        const params = object(payload.params) ?? {};
+        trailFor().asking = { at, id: payload.id, call: str(object(params.toolCall)?.toolCallId) };
+      } else if (kind === "acp_write" && !method && payload.id !== undefined) {
+        const trail = trails.get(id);
+        if (trail?.asking && trail.asking.id === payload.id) trail.asking = undefined;
+      }
+      if (kind !== "acp_read" || method !== "session/update") return saved(turn) !== before;
       const update = object(object(payload.params)?.update) ?? {};
       const type = str(update.sessionUpdate);
-      let trail = trails.get(id);
-      if (!trail) {
-        trail = { calls: [], latest: undefined, callAt: undefined };
-        trails.set(id, trail);
-      }
+      const trail = trailFor();
       if (type === "tool_call" || type === "tool_call_update") {
         const call = str(update.toolCallId);
         let entry = call ? trail.calls.find((one) => one.call === call) : undefined;
         if (!entry) {
-          entry = { call, at, kind: "", title: "", status: "" };
+          entry = { call, at, kind: "", title: "", status: "", helper: false };
           trail.calls.push(entry);
           if (trail.calls.length > CALL_LIMIT) trail.calls.shift();
           trail.callAt = Math.max(trail.callAt ?? -Infinity, at);
@@ -1499,6 +2291,8 @@ function createLedger(viewer) {
         entry.kind = str(update.kind) || entry.kind;
         entry.title = (str(update.title) || entry.title).slice(0, 160);
         entry.status = str(update.status) || entry.status;
+        entry.helper ||= isSubagent(object(update.rawInput));
+        if (trail.asking && trail.asking.call === call && entry.status && entry.status !== "pending") trail.asking = undefined;
         trail.latest = entry;
       } else if (type === "agent_thought_chunk") {
         if (trail.latest?.kind !== "think") trail.latest = { at, kind: "think", title: "Thinking" };
@@ -1609,6 +2403,14 @@ function recordEvents(record) {
     return [{ at: Number.isFinite(parsed) && parsed <= received + 5000 ? parsed : received, event }];
   });
 }
+
+// An Agent (subagent) tool call: its input names the subagent to run.
+const isSubagent = (input) =>
+  !!input && (typeof input.subagent_type === "string" || (typeof input.description === "string" && typeof input.prompt === "string"));
+
+// Running subagents and an open approval prompt, from a live turn's trail.
+const helperCount = (trail) =>
+  trail?.calls.filter((call) => call.helper && call.status !== "completed" && call.status !== "failed").length ?? 0;
 
 function terminalOutcome(kind, outcome) {
   if (kind === "turn_error" || kind === "agent_panic") return "error";
@@ -1863,9 +2665,7 @@ function threadColours(keys) {
 // Grids and rectangles drawn for this plugin, MIT like the repo. One art pixel
 // is `scale` CSS pixels (3 on a wide page, 2 on a narrow one). Palette keys:
 // H hair, h hair light, S skin, K eyes, T shirt, t shirt fold, P trousers,
-// B shoes, M mug.
-
-// Back view, seated, 18 x 17; front view standing, 12 x 22.
+// B shoes, M mug. Back view seated 18 x 17; front view standing 12 x 22.
 const BIG_BACK = [
   "......HHHHHH......",
   "....HHHHHHHHHH....",
@@ -1886,6 +2686,8 @@ const BIG_BACK = [
   "SS..............SS",
 ];
 const BIG_BACK_TYPE = [...BIG_BACK.slice(0, 15), "SSTTTTTTTTTTTTTTSS", ".SS............SS."];
+// Head down on the desk, for an agent dozing between turns.
+const DOZE_BACK = [...Array.from({ length: 3 }, () => ".".repeat(18)), ...BIG_BACK.slice(0, 8), ...BIG_BACK.slice(10, 16)];
 const TOP = [
   "...HHHHHH...",
   "..HHHHHHHH..",
@@ -1905,44 +2707,146 @@ const BIG_FRONT = [...TOP, "STTTTTTTTTTS", "STTTTTTTTTTS", "STTTTTTTTTTS", ".TTT
 const BIG_BLINK = BIG_FRONT.map((row) => row.replaceAll("K", "S"));
 const BIG_MUG = [...TOP, "STTTTTTTTTMM", "STTTTTTTTTMM", "STTTTTTTTTTS", ".TTTTTTTTTT.", ...LEGS];
 const BIG_MUG_BLINK = BIG_MUG.map((row) => row.replaceAll("K", "S"));
+// The walk: a wide stride with the arms swinging, the front hand on the
+// chest and the other below the hem. The second frame is the first mirrored.
 const BIG_WALK1 = [
-  ...TOP,
-  "STTTTTTTTTT.",
-  "STTTTTTTTTTS",
-  ".TTTTTTTTTTS",
-  ".TTTTTTTTTT.",
-  "..PPPPPPPP..",
-  "..PPPPPPPP..",
-  "..PPP..PPP..",
-  "..PPP..PPP..",
-  "..PPP..BBB..",
-  "..BBB.......",
+  ...TOP.slice(0, 11),
+  ".TTTTTTTTTTT",
+  ".TSSTTTTTTTT",
+  ".TSSTTTTTTTT",
+  ".TTTTTTTTTTT",
+  ".TTTTTTTTTTT",
+  "..PPPPPPPSS.",
+  "..PPPPPPPSS.",
+  ".PPP....PPP.",
+  ".PPP....PPP.",
+  "PPP......PPP",
+  "BBB......BBB",
 ];
-const BIG_WALK2 = [
+const BIG_WALK2 = BIG_WALK1.map((row) => [...row].reverse().join(""));
+// Seated on a lobby seat, facing front.
+const BIG_SIT = [
   ...TOP,
-  ".TTTTTTTTTTS",
   "STTTTTTTTTTS",
-  "STTTTTTTTTT.",
-  ".TTTTTTTTTT.",
-  "..PPPPPPPP..",
-  "..PPPPPPPP..",
-  "..PPP..PPP..",
-  "..PPP..PPP..",
-  "..BBB..PPP..",
-  ".......BBB..",
+  "STTTTTTTTTTS",
+  "SPPPPPPPPPPS",
+  ".PPPPPPPPPP.",
+  ".PPPPPPPPPP.",
+  "..PP....PP..",
+  "..PP....PP..",
+  "..BB....BB..",
+];
+const BIG_SIT_BLINK = BIG_SIT.map((row) => row.replaceAll("K", "S"));
+const BIG_SIT_MUG = [...TOP, "STTTTTTTTTMM", "STTTTTTTTTMM", ...BIG_SIT.slice(14)];
+const BIG_SIT_MUG_BLINK = BIG_SIT_MUG.map((row) => row.replaceAll("K", "S"));
+// Leaning on a desk with one arm, checking in on its agent.
+const LEAN = [
+  ...TOP.map((row) => `${row}..`),
+  "STTTTTTTTTTTTT",
+  "STTTTTTTTTTT.S",
+  "STTTTTTTTTTS..",
+  ".TTTTTTTTTT...",
+  ...LEGS.map((row) => `${row}..`),
 ];
 const BIG_HEAD = TOP.slice(0, 9);
+// A helper (subagent): a small copy of its agent, beside the desk.
+const MINI = [
+  "..HHHH..",
+  ".HHHHHH.",
+  ".HSSSSH.",
+  ".SKSSKS.",
+  ".SSSSSS.",
+  "..SSSS..",
+  ".TTTTTT.",
+  "STTTTTTS",
+  "STTTTTTS",
+  ".TTTTTT.",
+  ".PPPPPP.",
+  ".PP..PP.",
+  ".PP..PP.",
+  ".BB..BB.",
+];
+const BELL = ["....##....", "...####...", "..######..", "..######..", "..######..", ".########.", "##########", "..........", "....##...."];
+const ZED = ["####", "..#.", ".#..", "####"];
 const SPRITE_NAMES = new Map([
   [BIG_BACK, "back"],
   [BIG_BACK_TYPE, "type"],
+  [DOZE_BACK, "doze"],
   [BIG_FRONT, "front"],
   [BIG_BLINK, "blink"],
   [BIG_MUG, "mug"],
   [BIG_MUG_BLINK, "mugBlink"],
   [BIG_WALK1, "walk1"],
   [BIG_WALK2, "walk2"],
+  [BIG_SIT, "sit"],
+  [BIG_SIT_BLINK, "sitBlink"],
+  [BIG_SIT_MUG, "sitMug"],
+  [BIG_SIT_MUG_BLINK, "sitMugBlink"],
+  [LEAN, "lean"],
   [BIG_HEAD, "head"],
+  [MINI, "mini"],
 ]);
+
+// One silhouette per pronoun: she has long hair past the shoulders, he a
+// short crop with the ears showing and a lower head, they (or nothing set)
+// the sprites above.
+const HEADS = {
+  he: ["............", "...HHHHHH...", "..HHhhHHHH..", ".HSSSSSSSSH.", "SSSSSSSSSSSS", "SSSKSSSSKSSS", ".SSSSSSSSSS.", "..SSSSSSSS..", "....SSSS...."],
+  she: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHH.", "HHHSSSSSSHHH", "HHSSSSSSSSHH", "HHSKSSSSKSHH", "HHSSSSSSSSHH", "HHHSSSSSSHHH", "HHH.SSSS.HHH"],
+};
+const BACKS = {
+  he: [
+    ".".repeat(18),
+    ".".repeat(18),
+    "....HHHHHHHHHH....",
+    "...HHHhhHHHHHHH...",
+    "...HHHHHHHHHHHH...",
+    "..SHHHHHHHHHHHHS..",
+    "....SSSSSSSSSS....",
+    "......SSSSSS......",
+    ".......SSSS.......",
+  ],
+  she: [
+    "......HHHHHH......",
+    "....HHHHHHHHHH....",
+    "...HHHhhHHHHHHH...",
+    "...HHhhHHHHHHHH...",
+    "...HHHHHHHHHHHH...",
+    "...HHHHHHHHHHHH...",
+    "...HHHHHHHHHHHH...",
+    "...HHHHHHHHHHHH...",
+    "...HHHHHHHHHHHH...",
+  ],
+};
+const SHE_BACK_TAIL = ["...HHHHHHHHHHHH...", "....HHHHHHHHHH....", ".....HHHHHHHH....."];
+const SHE_FRONT_SIDES = 4;
+const over = (row, top) => [...row].map((char, index) => (top[index] !== "." ? top[index] : char)).join("");
+
+const restyled = new Map();
+function restyle(rows, pronoun) {
+  if (pronoun !== "she" && pronoun !== "he") return rows;
+  const key = `${SPRITE_NAMES.get(rows)}:${pronoun}`;
+  if (restyled.has(key)) return restyled.get(key);
+  const out = [...rows];
+  const back = out.findIndex((row) => row === BIG_BACK[0]);
+  if (back >= 0) {
+    const doze = back > 0;
+    const head = BACKS[pronoun];
+    out.splice(back, doze ? 8 : 9, ...head.slice(0, doze ? 8 : 9));
+    if (pronoun === "she") {
+      const from = back + (doze ? 8 : 9);
+      SHE_BACK_TAIL.forEach((top, index) => {
+        if (from + index < out.length) out[from + index] = over(out[from + index], top);
+      });
+    }
+  } else if (out[0] === TOP[0] && out[0].length === 12) {
+    out.splice(0, 9, ...HEADS[pronoun]);
+    if (pronoun === "she")
+      for (let row = 9; row < Math.min(9 + SHE_FRONT_SIDES, out.length); row++) out[row] = `HH${out[row].slice(2, 10)}HH`;
+  }
+  restyled.set(key, out);
+  return out;
+}
 
 const ART = {
   light: {
@@ -1958,7 +2862,8 @@ const ART = {
     counter2: "#3c3e4c", screenOff: "#0d0e13", rug: "#33364a", face: "#cfcad8",
   },
 };
-const SCREENS = { working: "#10233a", unknown: "#3a3d48", failed: "#5a1820", stopped: "#3a3d48", done: "#12321f" };
+const SCREENS = { working: "#10233a", unknown: "#3a3d48", failed: "#5a1820", stopped: "#3a3d48", done: "#12321f", waiting: "#4a3510" };
+const RED_X = "#ff8a8a";
 
 // Each person's colours and desk prop come from their pubkey.
 const HAIR = ["#3b2a20", "#d9a441", "#1d1d24", "#6b3e26", "#b8b8c4", "#9b3b2a", "#2b1d14", "#a0522d"];
@@ -1982,7 +2887,8 @@ function palette(look, dark) {
     K: "#2a1d17",
     T: shirt,
     t: shade(shirt, 0.82),
-    P: dark ? "#2c3044" : "#3a3f55",
+    // A lighter slate on the dark floor, so the stride shows.
+    P: dark ? "#5d6890" : "#3a3f55",
     B: "#1b1b1f",
     M: "#d9663f",
   };
@@ -1990,6 +2896,7 @@ function palette(look, dark) {
 
 const rect = (x, y, width, height, fill, extra = "") =>
   `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${fill}"${extra}/>`;
+const SHADOW = ' opacity=".18"';
 
 // A grid of palette keys, a rectangle per run of one colour.
 function grid(rows, x, y, colours) {
@@ -2005,6 +2912,7 @@ function grid(rows, x, y, colours) {
   });
   return out;
 }
+const dots = (rows, x, y, fill) => grid(rows, x, y, { "#": fill });
 
 function shade(hex, factor) {
   const value = hex.replace("#", "");
@@ -2017,7 +2925,7 @@ const artCache = new Map();
 function svgArt(key, width, height, draw, extra = "") {
   let url = artCache.get(key);
   if (!url) {
-    if (artCache.size > 500) artCache.clear();
+    if (artCache.size > 800) artCache.clear();
     url = `data:image/svg+xml,${encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" shape-rendering="crispEdges"${extra}>${draw()}</svg>`,
     )}`;
@@ -2070,63 +2978,135 @@ function wallArt(dark, width, now) {
   }, ' preserveAspectRatio="none"');
 }
 
-// The lounge: sofa, coffee counter with steam, a plant, on a neutral rug.
-function loungeArt(dark, width, height) {
-  return svgArt(`lounge:${dark}:${width}:${height}:${prefersReducedMotion()}`, width, height, () => {
+// The lobby's reception: a tall plant, the counter with its name plate,
+// monitor, bell and mug, and (in a full lobby) the coffee counter.
+function receptionArt(dark, coffee) {
+  const width = coffee ? 104 : 64;
+  return svgArt(`reception:${dark}:${coffee}:${prefersReducedMotion()}`, width, 28, () => {
     const A = ART[dark ? "dark" : "light"];
-    let out = rect(2, 18, width - 4, height - 20, A.rug) + rect(4, 20, width - 8, height - 24, shade(A.rug, 0.94));
-    out += rect(4, 4, 30, 9, A.sofa) + rect(4, 10, 30, 4, A.sofa2) + rect(2, 7, 3, 7, A.sofa2) + rect(33, 7, 3, 7, A.sofa2);
-    out += rect(width - 20, 0, 18, 12, A.counter) + rect(width - 20, 0, 18, 2, A.counter2);
-    out += rect(width - 16, 0, 7, 6, "#2b2b30") + rect(width - 14, 2, 3, 1, "#e05a47") + rect(width - 7, 3, 2, 3, "#f4f4f4");
-    if (!prefersReducedMotion())
-      for (const [sx, sy, delay] of [[width - 7, 1, 0], [width - 6, 0, 0.7]])
-        out += `<rect x="${sx}" y="${sy}" width="1" height="1" fill="#ffffff" opacity="0"><animate attributeName="opacity" values="0;.7;0" dur="2s" begin="${delay}s" repeatCount="indefinite"/></rect>`;
-    return out + plant(width - 10, height - 15, A);
+    const counter = coffee ? 60 : 48;
+    let out = plant(2, 6, A);
+    out += rect(14, 12, counter, 3, A.deskTop) + rect(14, 15, counter, 11, A.desk) + rect(16, 17, counter - 4, 7, A.desk2) + rect(14, 26, counter, 1, shade(A.desk2, 0.8));
+    const plate = 14 + counter / 2 - 8;
+    out += rect(plate, 18, 16, 4, shade(A.deskTop, 1.1)) + rect(plate + 2, 19, 12, 2, A.desk);
+    out += rect(20, 4, 12, 8, A.mon) + rect(21, 5, 10, 6, A.screenOff) + rect(25, 12, 2, 1, A.mon);
+    out += rect(14 + counter - 14, 10, 4, 2, "#d8b24a") + rect(14 + counter - 13, 9, 2, 1, "#d8b24a");
+    out += rect(14 + counter - 7, 9, 3, 3, "#d9663f");
+    if (coffee) {
+      out += rect(80, 8, 22, 18, A.counter) + rect(80, 8, 22, 2, A.counter2);
+      out += rect(84, 2, 7, 6, "#2b2b30") + rect(86, 4, 3, 1, "#e05a47") + rect(93, 5, 2, 3, "#f4f4f4") + rect(96, 5, 2, 3, "#f4f4f4");
+      if (!prefersReducedMotion())
+        for (const [sx, sy, delay] of [[85, 0, 0], [87, 0, 0.7]])
+          out += `<rect x="${sx}" y="${sy}" width="1" height="1" fill="#ffffff" opacity="0"><animate attributeName="opacity" values="0;.6;0" dur="2s" begin="${delay}s" repeatCount="indefinite"/></rect>`;
+    }
+    return out;
   });
 }
 
-// A desk: the monitor (the HTML screen sits on it), the desk, its prop, the
-// chair, and the agent seated in front when `sprite` is given.
-function deskArt(state, dark, look, sprite) {
-  const name = sprite ? SPRITE_NAMES.get(sprite) : "none";
-  return svgArt(`desk:${state}:${dark}:${look.seed}:${name}`, 60, 46, () => {
+// Lobby seating, in three sizes: full (sofa, two armchairs, coffee table,
+// two plants), pair (sofa, armchair, plant) and sofa (sofa, plant). Pieces
+// are dropped, never shrunk, so the art keeps the agents' scale.
+const SEATING = { full: 104, pair: 88, sofa: 64 };
+// Seat spots (sprite centre x, top y), sofa cushions first, then armchairs.
+const SEATS = {
+  full: [[40, -5], [64, -5], [18, -5], [86, -5]],
+  pair: [[16, -5], [40, -5], [66, -5]],
+  sofa: [[16, -5], [40, -5]],
+};
+function sofa(x, A) {
+  return (
+    rect(x, 2, 44, 10, A.sofa) + rect(x, 9, 44, 5, A.sofa2) + rect(x - 3, 5, 4, 9, A.sofa2) + rect(x + 43, 5, 4, 9, A.sofa2) +
+    rect(x + 3, 4, 18, 4, shade(A.sofa, 1.1)) + rect(x + 23, 4, 18, 4, shade(A.sofa, 1.1))
+  );
+}
+const armchair = (x, A) =>
+  rect(x, 4, 12, 11, A.sofa2) + rect(x + 2, 6, 8, 6, A.sofa) + rect(x, 15, 2, 2, A.desk2) + rect(x + 10, 15, 2, 2, A.desk2);
+function seatingArt(dark, kind) {
+  return svgArt(`seating:${dark}:${kind}`, SEATING[kind], 36, () => {
     const A = ART[dark ? "dark" : "light"];
+    const rug = A.rug;
+    if (kind === "full") {
+      let out = rect(10, 10, 84, 24, rug) + rect(12, 12, 80, 20, shade(rug, 0.94)) + sofa(30, A);
+      out += rect(40, 23, 24, 6, A.deskTop) + rect(40, 29, 24, 2, A.desk2) + rect(42, 31, 2, 2, A.desk2) + rect(60, 31, 2, 2, A.desk2);
+      out += rect(44, 25, 6, 3, "#4f8cff") + rect(46, 24, 6, 3, "#e8c547") + rect(57, 24, 3, 3, "#d9663f");
+      return out + armchair(12, A) + armchair(80, A) + plant(0, 22, A) + plant(96, 22, A);
+    }
+    if (kind === "pair") return rect(2, 10, 74, 24, rug) + rect(4, 12, 70, 20, shade(rug, 0.94)) + sofa(6, A) + armchair(60, A) + plant(80, 22, A);
+    return rect(2, 10, 52, 24, rug) + rect(4, 12, 48, 20, shade(rug, 0.94)) + sofa(6, A) + plant(56, 22, A);
+  });
+}
+
+// A desk, 60 art px wide plus 20 per extra monitor: the main monitor (the
+// HTML screen sits on it), the desk, its prop, the chair, and the agent in
+// its pose. `pose`: "back" or "type" seated, "doze" head down, "front"
+// standing beside a pushed-back chair (waiting), or none (an empty chair).
+const DESK_W = 60;
+const DESK_H = 46;
+const MONITOR_W = 20;
+const deskWidth = (extra) => DESK_W + MONITOR_W * extra;
+function deskArt({ state, dark, look, pronoun, pose, extra = 0, helpers = 0, bare = false }) {
+  const width = deskWidth(extra);
+  return svgArt(`desk:${state}:${dark}:${look.seed}:${pronoun}:${pose}:${extra}:${helpers}:${bare}`, width, DESK_H, () => {
+    const A = ART[dark ? "dark" : "light"];
+    const colours = palette(look, dark);
     const mx = 9;
     let out = rect(mx, 0, 42, 23, A.mon) + rect(mx + 19, 23, 4, 2, A.mon);
     out += rect(mx + 1, 1, 40, 21, SCREENS[state] ?? A.screenOff);
-    if (state === "failed") out += rect(mx + 20, 5, 2, 8, "#ff6b6b") + rect(mx + 20, 15, 2, 2, "#ff6b6b");
+    if (state === "failed")
+      for (let step = 0; step < 9; step++) out += rect(mx + 16 + step, 6 + step, 2, 2, RED_X) + rect(mx + 24 - step, 6 + step, 2, 2, RED_X);
     if (state === "stopped") out += rect(mx + 17, 7, 8, 8, "#9aa0ad");
+    if (state === "waiting") out += dots(BELL, mx + 16, 5, "#ffc857");
     if (state === "unknown")
       out += rect(mx + 18, 5, 6, 2, "#9aa0ad") + rect(mx + 23, 6, 2, 4, "#9aa0ad") + rect(mx + 20, 10, 4, 2, "#9aa0ad") + rect(mx + 20, 15, 2, 2, "#9aa0ad");
     if (state === "done")
       for (const [x, y] of [[16, 11], [17, 12], [18, 13], [19, 12], [20, 11], [21, 10], [22, 9], [23, 8], [24, 7]])
         out += rect(mx + x, y, 2, 2, "#5fe08a");
     const top = 25;
-    out += rect(2, top, 56, 3, A.deskTop) + rect(2, top + 3, 56, 9, A.desk) + rect(4, top + 5, 16, 5, A.desk2);
-    out += rect(22, top, 16, 1, "#2a2a30");
-    out += rect(3, top + 12, 2, 6, A.desk2) + rect(55, top + 12, 2, 6, A.desk2);
-    if (look.prop === "mug") out += rect(50, top - 3, 3, 3, "#d9663f") + rect(53, top - 2, 1, 1, "#d9663f");
-    if (look.prop === "plant") out += plant(49, top - 12, A);
-    const cx = 21;
-    if (sprite) {
-      out += grid(sprite, cx, top - 1, palette(look, dark));
-      out += rect(cx + 2, top + 15, 14, 3, A.chair) + rect(cx + 8, top + 18, 2, 2, A.chair2) + rect(cx + 4, top + 20, 10, 1, A.chair2);
-    } else {
-      out += rect(cx + 2, top + 6, 14, 10, A.chair) + rect(cx + 3, top + 7, 12, 8, A.chair2) + rect(cx + 2, top + 15, 14, 3, A.chair);
-      out += rect(cx + 8, top + 18, 2, 2, A.chair2) + rect(cx + 4, top + 20, 10, 1, A.chair2);
+    const desk = 56 + MONITOR_W * extra;
+    out += rect(2, top, desk, 3, A.deskTop) + rect(2, top + 3, desk, 9, A.desk) + rect(4, top + 5, 16, 5, A.desk2);
+    for (let index = 0; index < (bare ? 0 : extra); index++) {
+      const x = 53 + MONITOR_W * index;
+      out += rect(x, 9, 18, 14, A.mon) + rect(x + 1, 10, 16, 12, SCREENS.working) + rect(x + 7, 23, 4, 2, A.mon);
     }
+    out += rect(22, top, 16, 1, "#2a2a30");
+    out += rect(3, top + 12, 2, 6, A.desk2) + rect(desk + 1, top + 12, 2, 6, A.desk2);
+    if (look.prop === "mug") {
+      const x = extra ? 3 : 50;
+      out += rect(x, top - 3, 3, 3, "#d9663f") + rect(x + 3, top - 2, 1, 1, "#d9663f");
+    }
+    if (look.prop === "plant") out += plant(extra ? 51 + MONITOR_W * extra : 52, top - 12, A);
+    const cx = 21;
+    const chair = () =>
+      rect(cx + 2, top + 6, 14, 10, A.chair) + rect(cx + 3, top + 7, 12, 8, A.chair2) + rect(cx + 2, top + 15, 14, 3, A.chair) +
+      rect(cx + 8, top + 18, 2, 2, A.chair2) + rect(cx + 4, top + 20, 10, 1, A.chair2);
+    if (pose === "front") {
+      // Stood up, facing front, the chair pushed aside.
+      out += rect(41, top + 6, 12, 10, A.chair) + rect(42, top + 7, 10, 8, A.chair2) + rect(41, top + 15, 12, 3, A.chair);
+      out += rect(46, top + 18, 2, 2, A.chair2) + rect(43, top + 20, 8, 1, A.chair2);
+      out += rect(25, 45, 10, 1, "#000000", SHADOW) + grid(restyle(BIG_FRONT, pronoun), 24, 23, colours);
+    } else if (pose) {
+      const rows = pose === "type" ? BIG_BACK_TYPE : pose === "doze" ? DOZE_BACK : BIG_BACK;
+      out += grid(restyle(rows, pronoun), cx, top - 1, colours);
+      out += rect(cx + 2, top + 15, 14, 3, A.chair) + rect(cx + 8, top + 18, 2, 2, A.chair2) + rect(cx + 4, top + 20, 10, 1, A.chair2);
+      if (pose === "doze") out += dots(ZED, 36, 12, "#c4bcff") + dots(ZED, 42, 7, "#c4bcff");
+    } else out += chair();
+    for (let index = 0; index < helpers; index++)
+      out += rect(43 + 9 * index, 45, 7, 1, "#000000", SHADOW) + grid(MINI, 42 + 9 * index, 31, colours);
     return out;
   });
 }
 
+// The waiting screen's bell, amber, for a small monitor.
+const bellArt = () => svgArt("bell", 10, 9, () => dots(BELL, 0, 0, "#ffc857"));
+
 // A person on their own, with a floor shadow under a full body.
-function personArt(rows, dark, look) {
+function personArt(rows, dark, look, pronoun) {
   const width = rows[0].length;
   const full = rows.slice(-2).join("").includes("B");
   const height = rows.length + (full ? 1 : 0);
-  return svgArt(`person:${SPRITE_NAMES.get(rows)}:${dark}:${look.seed}`, width, height, () => {
-    const shadow = full ? rect(1, rows.length, width - 2, 1, "#000000", ' opacity=".18"') : "";
-    return shadow + grid(rows, 0, 0, palette(look, dark));
+  return svgArt(`person:${SPRITE_NAMES.get(rows)}:${dark}:${look.seed}:${pronoun}`, width, height, () => {
+    const shadow = full ? rect(1, rows.length, width - 2, 1, "#000000", SHADOW) : "";
+    return shadow + grid(restyle(rows, pronoun), 0, 0, palette(look, dark));
   });
 }
 
@@ -2151,6 +3131,35 @@ const ICONS = {
   world: ["M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M3.6 9h16.8", "M3.6 15h16.8", "M11.5 3a17 17 0 0 0 0 18", "M12.5 3a17 17 0 0 1 0 18"],
   bulb: ["M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7", "M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3", "M9.7 17l4.6 0"],
   message: ["M8 9h8", "M8 13h6", "M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12z"],
+  bell: ["M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6", "M9 17v1a3 3 0 0 0 6 0v-1"],
+  check: ["M5 12l5 5l10 -10"],
+  "chevron-down": ["M6 9l6 6l6 -6"],
+  "git-pull-request": [
+    "M6 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
+    "M6 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
+    "M18 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
+    "M6 8l0 8",
+    "M11 6h5a2 2 0 0 1 2 2v8",
+    "M14 9l-3 -3l3 -3",
+  ],
+  "hand-stop": [
+    "M8 13v-7.5a1.5 1.5 0 0 1 3 0v6.5",
+    "M11 5.5v-2a1.5 1.5 0 1 1 3 0v8.5",
+    "M14 5.5a1.5 1.5 0 0 1 3 0v6.5",
+    "M17 7.5a1.5 1.5 0 0 1 3 0v8.5a6 6 0 0 1 -6 6h-2h.208a6 6 0 0 1 -5.012 -2.7a69.74 69.74 0 0 1 -.196 -.3c-.312 -.479 -1.407 -2.388 -3.286 -5.728a1.5 1.5 0 0 1 .536 -2.022a1.867 1.867 0 0 1 2.28 .28l1.47 1.47",
+  ],
+  help: ["M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0", "M12 17l0 .01", "M12 13.5a1.5 1.5 0 0 1 1 -1.5a2.6 2.6 0 1 0 -3 -4"],
+  "message-forward": [
+    "M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12z",
+    "M13 8l3 3l-3 3",
+    "M16 11h-8",
+  ],
+  settings: [
+    "M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065z",
+    "M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0",
+  ],
+  star: ["M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873z"],
+  walk: ["M13 4m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M7 21l3 -4", "M16 21l-2 -4l-3 -3l1 -6", "M6 12l2 -3l4 -1l3 3l3 1"],
   dots: ["M5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M19 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"],
 };
 
@@ -2169,33 +3178,41 @@ const CSS = `
 .po-ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .po-icon { flex: none; }
 .po-art { display: block; image-rendering: pixelated; user-select: none; }
-.po-desk:focus-visible, .po-person:focus-visible, .po-who:focus-visible, .po-turn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.po-who:focus-visible, .po-turn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 
 .po-body { display: flex; align-items: flex-start; gap: var(--space-4); min-height: 0; }
 .po-main { display: flex; flex-direction: column; gap: var(--space-3); flex: 1; min-width: 0; }
 .po-foot { display: flex; align-items: center; gap: var(--space-1); }
 
-/* The room */
-.po-room { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 13rem; grid-template-rows: auto 1fr; border: 1px solid var(--border-standard); border-radius: var(--radius-card); overflow: hidden;
-  --po-fa: #d8c7a8; --po-fb: #cfbc9a; }
-:root[data-color-mode="dark"] .po-room { --po-fa: #2f3247; --po-fb: #2a2d40; }
+/* The room: wall, desk rows with aisles between, and the lobby */
+.po-body { flex: 1; min-height: 0; }
+.po-main { align-self: stretch; }
+.po-room { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 24rem; grid-template-rows: auto 1fr; border: 1px solid var(--border-standard); border-radius: var(--radius-card); overflow: hidden;
+  --po-fa: #d8c7a8; --po-fb: #cfbc9a; --po-run: #c4ae88; --po-runEdge: #b29a72; --po-plank: #c9a77a; --po-plankB: #bf9d70; }
+:root[data-color-mode="dark"] .po-room { --po-fa: #2f3247; --po-fb: #2a2d40; --po-run: #262839; --po-runEdge: #3b3e57; --po-plank: #3a3346; --po-plankB: #352f40; }
+.po-room[data-slim] { grid-template-columns: minmax(0, 1fr) 15rem; }
 .po-wall { grid-column: 1 / -1; line-height: 0; }
-.po-floor { padding: var(--space-3) var(--space-4) var(--space-4); background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px; }
-.po-row { --po-gap: var(--space-3); display: grid; grid-template-columns: repeat(auto-fill, minmax(max(var(--po-desk), calc((100% - 2 * var(--po-gap)) / 3)), 1fr)); gap: var(--space-4) var(--po-gap); }
-.po-desk { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.po-floor { display: flex; flex-direction: column; padding: var(--space-3) var(--space-6, 24px) 0; background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px; }
+.po-row { display: grid; grid-template-columns: repeat(var(--po-n), max-content); justify-content: space-between; align-items: end; gap: var(--space-4) var(--space-6, 24px); }
+.po-row:has(> .po-desk:only-child) { justify-content: start; }
+.po-aisle { flex: 1 1 0; min-height: 88px; margin: var(--space-2) calc(-1 * var(--space-6, 24px)) var(--space-3); background: var(--po-run); border-block: 2px dashed var(--po-runEdge); opacity: .7; }
+.po-aisle[data-last] { margin-bottom: 0; border-bottom: 0; }
+.po-desk { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; }
+.po-desk[data-queue] { margin-bottom: 116px; }
 .po-desk[data-picked] .po-station { outline: 2px solid var(--border-focus); outline-offset: 4px; border-radius: 6px; }
 .po-bslot { display: flex; align-items: flex-end; justify-content: center; width: 100%; min-height: 66px; }
 .po-room[data-small] .po-bslot { min-height: 30px; }
-.po-bubble { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; max-width: calc(var(--po-desk) + 2rem); box-sizing: border-box; padding: var(--space-1) var(--space-2); text-align: left;
+.po-bubble { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; max-width: 15rem; box-sizing: border-box; padding: var(--space-1) var(--space-2); text-align: left;
   background: var(--surface-elevated); color: var(--text-primary); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
 .po-bubble::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 10px; height: 10px; background: var(--surface-elevated); border-right: 1px solid var(--border-standard); border-bottom: 1px solid var(--border-standard); transform: translateX(-50%) rotate(45deg); }
 .po-bline { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .po-bstep { display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--text-secondary); }
 .po-bstep b { flex: none; color: var(--text-primary); font-weight: 500; }
 .po-el { margin-left: auto; flex: none; padding-left: var(--space-1); font-variant-numeric: tabular-nums; color: var(--text-secondary); }
-.po-more { align-self: flex-start; padding: 0 var(--space-1); border-radius: 4px; background: var(--surface-inset); color: var(--text-secondary); }
 .po-bubble[data-small] { flex-direction: row; align-items: center; gap: 3px; width: auto; padding: 2px 6px; }
-.po-station { position: relative; line-height: 0; }
+.po-stationWrap { position: relative; display: inline-block; line-height: 0; }
+.po-station { position: relative; display: block; padding: 0; border: 0; background: none; color: inherit; font: inherit; line-height: 0; cursor: pointer; }
+.po-station:focus-visible, .po-xscreen:focus-visible, .po-name:focus-visible, .po-person:focus-visible, .po-tab:focus-visible, .po-selectBtn:focus-visible, .po-menu li:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .po-frames { position: relative; display: inline-block; line-height: 0; }
 .po-frameB { position: absolute; left: 0; top: 0; opacity: 0; }
 .po-frames[data-typing] > .po-frameB { animation: po-flip 1s steps(1) infinite; }
@@ -2203,7 +3220,6 @@ const CSS = `
 .po-frames[data-walking] > .po-frameB { animation: po-flip 250ms steps(1) infinite; }
 .po-frames[data-walking] > .po-art:first-child { animation: po-flipA 250ms steps(1) infinite; }
 .po-frames[data-blink] > .po-frameB { animation: po-blink var(--po-blink, 5s) steps(1) infinite; }
-.po-beside { position: absolute; }
 .po-screen { position: absolute; left: calc(10px * var(--s)); top: calc(1px * var(--s)); width: calc(40px * var(--s)); height: calc(21px * var(--s)); box-sizing: border-box;
   display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; padding: 3px 5px; overflow: hidden;
   font: 500 9.5px/1.25 var(--font-mono, ui-monospace, monospace); color: #7fb7d9; text-align: left;
@@ -2212,23 +3228,107 @@ const CSS = `
 .po-sline[data-cur] { opacity: 1; color: #d6f3ff; animation: po-in 120ms ease-out; }
 .po-cursor { flex: none; width: 5px; height: 9px; margin-left: 1px; background: #5fd2ff; animation: po-cursor 1s steps(1) infinite; }
 .po-screen[data-small] { flex-direction: row; align-items: flex-end; justify-content: center; gap: 3px; padding: 2px 3px; }
-.po-name { max-width: 100%; padding: 0 var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--surface-elevated); color: var(--text-primary); border-radius: var(--radius-chip, 4px); }
+.po-xscreen { position: absolute; top: calc(10px * var(--s)); width: calc(16px * var(--s)); height: calc(12px * var(--s)); box-sizing: border-box; display: flex; align-items: flex-end; gap: 2px; padding: 2px 3px; overflow: hidden;
+  border: 0; border-radius: 2px; background: #10202e; color: #7fb7d9; font: 500 8.5px/1.2 var(--font-mono, ui-monospace, monospace); line-height: 1.2; cursor: pointer; }
+.po-xscreen:hover { box-shadow: 0 0 0 2px var(--border-focus); }
+.po-xscreen > span:not(.po-cursor) { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.po-xscreen .po-cursor { height: 7px; width: 4px; }
+.po-xscreen[data-kind="wait"] { align-items: center; justify-content: center; background: #4a3510; color: #ffc857; }
+.po-xmore { position: absolute; top: calc(14px * var(--s)); padding: 0 5px; border-radius: 999px; background: var(--surface-elevated); color: var(--text-secondary); border: 1px solid var(--border-standard); line-height: 1.4; }
+.po-nameRow { display: flex; align-items: center; justify-content: center; gap: var(--space-1); max-width: 100%; min-width: 0; }
+.po-name { max-width: 100%; padding: 0 var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; font: inherit; background: var(--surface-elevated); color: var(--text-primary); border-radius: var(--radius-chip, 4px); }
+button.po-name { cursor: pointer; }
+button.po-name:hover { background: var(--interaction-row-hover, var(--surface-inset)); }
+.po-mtag { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 var(--space-2); white-space: nowrap; background: var(--surface-elevated); color: var(--text-primary); border-radius: var(--radius-chip, 4px); }
+.po-mtag .po-icon { color: #b26b00; }
+:root[data-color-mode="dark"] .po-mtag .po-icon { color: #ffc857; }
 .po-cap { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .po-cap[data-mark="failed"] { color: var(--text-danger); }
-.po-lounge { grid-row: 2; grid-column: 2; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); background: var(--surface-inset); border-left: 1px solid var(--border-standard); }
-.po-loungeArt { max-width: 100%; height: auto; }
-.po-people { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-content: flex-start; }
-.po-person { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.po-person[data-away] { visibility: hidden; }
-.po-tag { display: inline-flex; align-items: center; gap: 2px; max-width: 6rem; padding: 0 var(--space-1); overflow: hidden; white-space: nowrap; background: var(--surface-elevated); color: var(--text-primary); border-radius: var(--radius-chip, 4px); }
+.po-cap[data-mark="waiting"] { color: #9a5c00; }
+:root[data-color-mode="dark"] .po-cap[data-mark="waiting"] { color: #ffc857; }
+.po-person { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; line-height: 0; cursor: pointer; }
+.po-person > .po-tag { line-height: 1.4; }
+.po-person[data-away], .po-visitor[data-away] .po-person, .po-visitor[data-away] .po-say { visibility: hidden; }
+.po-tag { display: inline-flex; align-items: center; gap: 2px; max-width: 6.5rem; padding: 0 var(--space-1); overflow: hidden; white-space: nowrap; background: var(--surface-elevated); color: var(--text-primary); border-radius: var(--radius-chip, 4px); }
 .po-tagMark { display: inline-flex; flex: none; }
 .po-tagMark[data-mark="failed"] { color: var(--text-danger); font-weight: 700; }
 .po-tagMark[data-mark="stopped"] { color: var(--text-subtle); }
-.po-walker { position: absolute; left: 0; top: 0; z-index: 4; pointer-events: none; }
+
+/* Visits and the line at a manager's desk */
+.po-visitor { position: absolute; z-index: 2; right: calc(100% + 6px); bottom: -44px; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); line-height: normal; }
+.po-visitor[data-side="right"] { right: auto; left: calc(100% + 6px); }
+.po-visitor[data-check] { right: calc(100% - 14px); }
+.po-visitor[data-check][data-side="right"] { right: auto; left: calc(100% - 14px); }
+.po-say { flex-direction: row; align-items: center; gap: var(--space-1); width: 150px; }
+.po-say > span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.po-say[data-check] { width: auto; justify-content: center; min-width: 22px; }
+.po-queue { position: absolute; z-index: 2; left: 0; top: calc(100% + 44px); display: flex; align-items: flex-end; gap: var(--space-2); line-height: normal; }
+.po-qspot .po-tag { gap: 3px; }
+.po-qn { display: inline-grid; place-items: center; min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box; border-radius: 999px; background: #3a63d8; color: #fff; font-size: 10px; font-weight: 700; }
+.po-qnote { width: 13rem; flex: none; align-self: center; }
+.po-qnote b { display: inline-flex; align-items: center; gap: 4px; }
+.po-qnote::after { left: -6px; top: 50%; bottom: auto; transform: translateY(-50%) rotate(135deg); }
+.po-queue[data-small] .po-qnote { display: none; }
+
+/* The lobby */
+.po-lobby { grid-row: 2; grid-column: 2; position: relative; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4); border-left: 4px solid var(--po-runEdge);
+  background: repeating-linear-gradient(0deg, var(--po-plank) 0 15px, var(--po-plankB) 15px 16px); }
+.po-llabel { align-self: flex-start; padding: 0 var(--space-2); background: var(--surface-elevated); border-radius: var(--radius-chip, 4px); }
+.po-lart { position: relative; display: flex; justify-content: center; line-height: 0; }
+.po-lart[data-end] { margin-top: auto; }
+.po-lpair { align-items: flex-end; justify-content: flex-start; gap: var(--space-4); }
+.po-seats { position: relative; display: inline-block; line-height: 0; }
+.po-sitter { position: absolute; transform: translateX(-50%); }
+.po-sitter > .po-tag { position: absolute; top: 100%; margin-top: 2px; }
+.po-spots { display: grid; grid-template-columns: repeat(3, 1fr); justify-items: center; align-items: end; gap: var(--space-3) var(--space-2); margin-top: auto; }
+.po-lobby[data-slim] .po-spots { grid-template-columns: repeat(2, 1fr); }
+.po-lobby[data-slim] .po-tag { max-width: 5rem; }
+
+/* Walking, and the click card */
+.po-walker { position: absolute; left: 0; top: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; line-height: 0; }
+.po-walker > .po-tag { line-height: 1.4; }
+.po-acard { position: absolute; z-index: 7; display: flex; align-items: center; gap: var(--space-3); width: max-content; min-width: 12rem; max-width: 18rem; padding: var(--space-3) var(--space-4); box-sizing: border-box; transform: translateX(-50%); }
+.po-acard[data-sheet] { position: static; transform: none; width: 100%; max-width: none; padding: 0; }
+.po-cav { display: grid; place-items: center; flex: none; width: 48px; height: 48px; overflow: hidden; border-radius: 50%; background: var(--surface-inset); line-height: 0; }
+.po-cid { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.po-cid > * { overflow: hidden; text-overflow: ellipsis; }
+.po-sheetCard { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-2) var(--space-4) var(--space-5, 20px); box-sizing: border-box; border-radius: var(--radius-container, 12px) var(--radius-container, 12px) 0 0; }
+.po-grab { align-self: center; width: 36px; height: 4px; border-radius: 2px; background: var(--border-standard); }
+.po-sheetRoom { flex: none; height: 7rem; }
+
+/* Small: one column, the lobby under the floor */
 .po-room[data-small] { grid-template-columns: minmax(0, 1fr); }
-.po-room[data-small] .po-floor { padding: var(--space-2) var(--space-2) var(--space-2) ${WALKWAY_PX}px; }
-.po-room[data-small] .po-row { --po-gap: var(--space-1); gap: var(--space-3) var(--po-gap); }
-.po-room[data-small] .po-lounge { grid-row: 3; grid-column: 1; flex-direction: row; flex-wrap: wrap; align-items: center; border-left: 0; border-top: 1px solid var(--border-standard); }
+.po-room[data-small] .po-floor { padding: var(--space-2) var(--space-2) 0 ${WALKWAY_PX}px; }
+.po-room[data-small] .po-row { gap: var(--space-3) var(--space-2); }
+.po-room[data-small] .po-aisle { min-height: 58px; margin-inline: calc(-1 * var(--space-2)) calc(-1 * var(--space-2)); margin-left: -${WALKWAY_PX}px; }
+.po-room[data-small] .po-lobby { grid-row: 3; grid-column: 1; border-left: 0; border-top: 4px solid var(--po-runEdge); }
+.po-room[data-small] .po-spots { margin-top: 0; }
+.po-room[data-small] .po-visitor { bottom: -36px; }
+.po-room[data-small] .po-say { width: 104px; }
+.po-room[data-small] .po-desk[data-queue] { margin-bottom: 84px; }
+
+/* Office settings */
+.po-hright { display: flex; align-items: center; gap: var(--space-2); }
+.po-gear[data-open] { background: var(--surface-control-selected); }
+.po-settings { position: absolute; z-index: 6; top: 64px; right: 16px; display: flex; flex-direction: column; gap: var(--space-4); width: 30rem; max-width: calc(100% - 32px); padding: var(--space-4); box-sizing: border-box; }
+.po-settings[data-small] { left: 12px; right: 12px; width: auto; max-width: none; }
+.po-setrow { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; align-items: start; gap: var(--space-3); }
+.po-settings[data-small] .po-setrow { grid-template-columns: minmax(0, 1fr); }
+.po-setl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.po-select { position: relative; min-width: 0; }
+.po-selectBtn { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; min-height: 36px; padding: 4px 32px 4px 8px; box-sizing: border-box; position: relative; text-align: left;
+  border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); background: var(--surface-control, var(--surface-elevated)); color: inherit; font: inherit; cursor: pointer; }
+.po-select[data-open] .po-selectBtn { border-color: var(--border-focus); }
+.po-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 6px 1px 2px; overflow: hidden; white-space: nowrap; border-radius: 999px; background: var(--surface-inset); }
+.po-av { display: grid; place-items: center; flex: none; width: 20px; height: 20px; overflow: hidden; border-radius: 50%; background: var(--surface-elevated); line-height: 0; }
+.po-caret { position: absolute; right: 8px; top: 50%; display: flex; transform: translateY(-50%); color: var(--text-subtle); }
+.po-select[data-open] .po-caret { transform: translateY(-50%) rotate(180deg); }
+.po-menu { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + 4px); max-height: 15rem; margin: 0; padding: 4px; overflow: auto; list-style: none;
+  background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
+.po-menu li { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: 0 var(--space-2); border-radius: 6px; cursor: pointer; }
+.po-menu li:hover { background: var(--interaction-row-hover, var(--surface-inset)); }
+.po-check { display: grid; place-items: center; flex: none; width: 16px; height: 16px; box-sizing: border-box; border: 1.5px solid var(--border-standard); border-radius: 4px; color: var(--text-primary); }
+.po-menu li[aria-selected="true"] .po-check { border-color: var(--border-focus); }
 
 /* The activity panel: beside the room, or a sheet over the page */
 .po-panel { position: sticky; top: 0; flex: none; display: flex; flex-direction: column; gap: var(--space-3); width: 24rem; max-height: 100%; padding: var(--space-4); box-sizing: border-box; overflow: auto;
@@ -2250,7 +3350,6 @@ const CSS = `
 .po-pwho { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .po-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .po-bl { display: inline-flex; align-items: center; gap: 6px; }
-.po-cards { display: flex; flex-direction: column; gap: var(--space-3); }
 .po-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--border-standard); border-radius: var(--radius-lg, 10px); }
 .po-cardHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--space-7, 28px); margin-inline: calc(-1 * var(--space-2)); padding: var(--space-1) var(--space-2); border-radius: var(--radius-row, 8px); background: var(--affordance-subtle); color: var(--text-secondary); }
 .po-cardState { flex: none; font-weight: 600; }
@@ -2264,6 +3363,34 @@ const CSS = `
 .po-callVerb { color: var(--text-primary); }
 .po-callRest { color: var(--text-subtle); }
 .po-callAt { flex: none; color: var(--text-subtle); font-variant-numeric: tabular-nums; }
+
+/* Turn tabs, and the desk drawn for the picked one */
+.po-tabwrap { position: relative; display: flex; align-items: center; min-width: 0; margin-inline: calc(-1 * var(--space-4)); padding-inline: var(--space-4); border-bottom: 1px solid var(--border-standard); }
+.po-tstrip { display: flex; gap: var(--space-1); min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.po-tstrip::-webkit-scrollbar { display: none; }
+.po-tabwrap[data-left] .po-tstrip { mask-image: linear-gradient(90deg, transparent 0 24px, #000 48px); }
+.po-tabwrap[data-right] .po-tstrip { mask-image: linear-gradient(270deg, transparent 0 24px, #000 48px); }
+.po-tabwrap[data-left][data-right] .po-tstrip { mask-image: linear-gradient(90deg, transparent 0 24px, #000 48px calc(100% - 48px), transparent calc(100% - 24px)); }
+.po-tab { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 14rem; min-height: 36px; padding: 0 var(--space-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.po-tab:hover { color: var(--text-primary); }
+.po-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--border-focus); font-weight: 600; }
+.po-tsub { color: var(--text-subtle); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+.po-tdot { flex: none; display: inline-block; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--text-subtle); }
+.po-tdot[data-status="working"] { background: #2fa84f; }
+.po-tdot[data-status="done"] { background: none; border: 1.5px solid #2fa84f; }
+.po-tdot[data-status="failed"] { border-radius: 0; background: var(--text-danger); clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%); }
+.po-tdot[data-status="stopped"] { border-radius: 1px; }
+.po-tdot[data-status="waiting"] { border-radius: 1px; background: #e09b1a; transform: rotate(45deg) scale(.9); }
+.po-tdot[data-status="unknown"] { background: none; border: 1.5px dashed var(--text-subtle); }
+.po-tmore { position: absolute; z-index: 1; top: 50%; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; transform: translateY(-50%); border: 1px solid var(--border-standard); border-radius: 50%; background: var(--surface-elevated); color: var(--text-secondary); cursor: pointer; }
+.po-tmore[aria-label="Earlier turns"] { left: 4px; }
+.po-tmore[aria-label="More turns"] { right: 4px; }
+.po-tpanel { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.po-pdesk { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-3); border-radius: var(--radius-lg, 10px); background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px;
+  --po-fa: #d8c7a8; --po-fb: #cfbc9a; }
+:root[data-color-mode="dark"] .po-pdesk { --po-fa: #2f3247; --po-fb: #2a2d40; }
+.po-pdesk .po-station { cursor: default; }
 
 /* Day */
 .po-day { display: flex; flex-direction: column; gap: var(--space-3); }

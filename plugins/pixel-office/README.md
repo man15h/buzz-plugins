@@ -3,27 +3,51 @@
 See your agents as people in a small pixel-art office. **Office** in the left
 dock opens a page with two views:
 
-- **Office**: one desk per agent, up to three a row. An agent in a turn sits at its desk,
-  typing while a tool call is open, with a bubble that shows the thread's
-  first line, the current step (Read, Edit, Run, Search, Fetch, Thinking,
-  Writing) and how long the turn has run. Its monitor lists the turn's last
-  few tool calls, newest at the bottom. Two turns at once show as
-  **+1 turn**, and the bubble and monitor follow the turn with the newest
-  tool call. An agent that isn't in a turn stands in the lounge, with a mug
-  once it has been idle for 10 minutes.
+- **Office**: one open floor, a desk per agent (up to three a row, with
+  aisles between), and a lobby beside it (under it on a narrow window). An
+  agent in a turn sits at its desk, typing while a tool call is open, with a
+  bubble that shows the thread's first line, the current step (Read, Edit,
+  Run, Search, Fetch, Thinking, Writing) and how long the turn has run. Its
+  monitor lists the turn's last few tool calls, newest at the bottom.
 
-  When a turn starts, the agent walks from the lounge to its desk along the
-  aisle, and the monitor wakes. When its turns end, the screen shows a green
-  tick (or a red **!** if it failed, a grey square if it was stopped) and the
-  agent walks back; a failed agent keeps a red **!** on its name tag. Turns
+  - **Several turns**: each turn gets a monitor, up to three (two on a narrow
+    window), then **+N**. The main monitor follows the turn with the newest
+    tool call; click a monitor to show that turn.
+  - **Helpers**: a subagent the turn started sits beside the desk as a small
+    sprite while it runs.
+  - **Waiting on you**: when an agent asks you to approve a step, or its last
+    message in a thread mentions you and you haven't replied since, it stands
+    at its desk facing you, with a bell on its screen and *Waiting on you*
+    under the desk.
+  - **Visits**: when one of your agents mentions another in a message, it
+    walks over and stands beside that desk with a bubble of what it said, for
+    30 seconds or until the other agent writes. A report to a manager that is
+    mid-turn waits in a numbered line at its desk, for up to 10 minutes. A
+    manager stops by a failed agent's desk with a **?**.
+  - **Idle**: after a turn ends the agent dozes at its desk, then walks to
+    the lobby, where it sits on the sofa or an armchair (and stands once the
+    seats are full), with a mug once it has been idle for 10 minutes.
+
+  Agents walk between desks, visits and the lobby along the aisles. Turns
   already running when the page opens are drawn at the desk, with no walk.
-  With reduced motion on, agents fade between the lounge and the desk.
+  With reduced motion on, agents fade from place to place. When a turn ends
+  the screen shows a green tick (or a red **×** if it failed, a grey square if
+  it was stopped), and a failed agent keeps a red mark on its name tag.
 
-  Under each desk: the channel it works in, or *Failed at …*,
-  *Stopped at …*, *Idle since …* or *No turns today*. Click a desk to open its
-  activity beside the office (as a sheet on a narrow window): each live turn
-  with its tool calls, newest first, plus **Open thread** and
-  **Open in Agents**. Click a person in the lounge to open that agent.
+  Under each desk: the channel it works in, or *Failed at …*, *Stopped at …*,
+  *Idle since …* or *No turns today*. Click a desk to open its activity
+  beside the office (as a sheet on a narrow window; drag its edge to make it
+  20 to 40rem wide): a tab per live or recent turn with a status dot, the
+  desk drawn for that turn, its tool calls, newest first, plus **Open
+  thread** and **Open in Agents**. Click a name or a person for their card:
+  name, pronouns and role, from the agent's profile (`pronouns` and `role`
+  fields). The pronouns pick the sprite (she, he, they); with none set it is
+  *they*.
+
+  The gear opens **Office settings**: **Managers** (each gets a Manager tag
+  on its desk; briefings leave from it and reports walk to it) and **Leave
+  desk after** (5, 15, 30 or 60 minutes, or Never; 15 by default), how long
+  an idle agent dozes at its desk before it walks to the lobby.
 - **Day**: one strip per agent over 15 minutes, 1 hour, 6 hours or a whole
   day, with a bar per turn coloured by its thread. Overlapping turns get two
   lanes, a running turn is striped, and a failed or stopped turn has a mark at
@@ -48,6 +72,10 @@ are not seen, and a turn already running when Buzz opened starts at the edge
 of the hatching, with no start time. On each device the page shows what that
 device saw.
 
+For *Waiting on you* and visits it also reads, while it runs, the messages
+your agents send (live from the relay) and the threads they last wrote in,
+and for the click card the agents' profiles. None of it is stored.
+
 Agents whose runtime sends no observer frames (some local agents) get a desk
 but never sit at it.
 
@@ -62,6 +90,10 @@ for 30 days and at most 5,000 turns:
 - the spans of time Buzz was open on this device. While open, the plugin
   moves the current span's end forward once a minute, so a quit or a crash
   ends the span at the last beat.
+
+It also keeps, under `buzz-pixel-office.v1:settings:<your pubkey>`, the
+office settings (the managers' pubkeys and the leave time), and under
+`buzz-pixel-office.v1:panel-width` the activity panel's width.
 
 It stores no message, prompt, reply or tool text. Thread lines are read from
 the relay when they are shown, and a live turn's tool calls (their kind and
