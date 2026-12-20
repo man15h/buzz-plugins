@@ -40,6 +40,11 @@ const MUG_MS = 10 * 60 * 1000;
 // activity panel opens as a sheet over the page instead of beside it.
 const SMALL_PX = 640;
 const SHEET_PX = 960;
+// The side panel: 20 to 40rem, 28 by default, kept for this browser.
+const PANEL_MIN = 20;
+const PANEL_MAX = 40;
+const PANEL_REM = 28;
+const PANEL_KEY = `${STORE_PREFIX}panel-width`;
 // The walkway at the left of a compact floor, as wide as a walking agent.
 const WALKWAY_PX = 28;
 const RANGES = [
@@ -419,6 +424,7 @@ export function apply(ctx) {
       return phase === "out" ? leg : leg.reverse();
     };
 
+    const [panelWidth, setPanelWidth] = usePanelWidth();
     const idle = people.filter((person) => !person.live.length);
     return h(
       "div",
@@ -502,7 +508,14 @@ export function apply(ctx) {
           React.Fragment,
           null,
           sheet && h("div", { className: "po-scrim", onClick: onClose }),
-          h(Panel, { person: picked, session, book, channels, now, today, dark, sheet, onClose }),
+          sheet
+            ? h(Panel, { person: picked, session, book, channels, now, today, dark, sheet, onClose })
+            : h(
+                "div",
+                { className: "po-pwrap", style: { width: `${panelWidth}rem` } },
+                h(Grip, { width: panelWidth, onWidth: setPanelWidth }),
+                h(Panel, { person: picked, session, book, channels, now, today, dark, sheet, onClose }),
+              ),
         ),
     );
   }
@@ -695,6 +708,76 @@ export function apply(ctx) {
   }
 
   // ---- The activity panel ------------------------------------------------------
+
+  // The side panel's width in rem, kept for this browser.
+  function usePanelWidth() {
+    const [width, setWidth] = React.useState(() => {
+      const saved = Number(globalThis.localStorage?.getItem(PANEL_KEY));
+      return Number.isFinite(saved) && saved >= PANEL_MIN && saved <= PANEL_MAX ? saved : PANEL_REM;
+    });
+    const set = React.useCallback((next) => {
+      const rem = Math.round(Math.min(PANEL_MAX, Math.max(PANEL_MIN, next)) * 4) / 4;
+      setWidth(rem);
+      try {
+        globalThis.localStorage?.setItem(PANEL_KEY, String(rem));
+      } catch {}
+    }, []);
+    return [width, set];
+  }
+
+  // The drag handle on the panel's left edge: drag, arrow keys, or
+  // double-click back to the default width.
+  function Grip({ width, onWidth }) {
+    const [state, setState] = React.useState("rest");
+    const drag = (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const x0 = event.clientX;
+      const w0 = width;
+      const target = event.currentTarget;
+      target.setPointerCapture?.(event.pointerId);
+      setState("drag");
+      const move = (next) => onWidth(w0 + (x0 - next.clientX) / rem);
+      const up = () => {
+        target.removeEventListener("pointermove", move);
+        target.removeEventListener("pointerup", up);
+        target.removeEventListener("pointercancel", up);
+        setState("rest");
+      };
+      target.addEventListener("pointermove", move);
+      target.addEventListener("pointerup", up);
+      target.addEventListener("pointercancel", up);
+    };
+    const key = (event) => {
+      const step = event.shiftKey ? 4 : 1;
+      if (event.key === "ArrowLeft") onWidth(width + step);
+      else if (event.key === "ArrowRight") onWidth(width - step);
+      else if (event.key === "Home") onWidth(PANEL_MIN);
+      else if (event.key === "End") onWidth(PANEL_MAX);
+      else return;
+      event.preventDefault();
+    };
+    return h(
+      "div",
+      {
+        className: "po-grip",
+        role: "separator",
+        tabIndex: 0,
+        "aria-orientation": "vertical",
+        "aria-label": "Resize panel",
+        "aria-valuemin": PANEL_MIN,
+        "aria-valuemax": PANEL_MAX,
+        "aria-valuenow": width,
+        "data-state": state,
+        onPointerDown: drag,
+        onDoubleClick: () => onWidth(PANEL_REM),
+        onKeyDown: key,
+      },
+      h("span", { className: "po-gripTip buzz-popover-popup text-caption" }, "Drag to resize"),
+      h("i", null),
+    );
+  }
 
   function Panel({ person, session, book, channels, now, today, dark, sheet, onClose }) {
     const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
@@ -2150,6 +2233,16 @@ const CSS = `
 /* The activity panel: beside the room, or a sheet over the page */
 .po-panel { position: sticky; top: 0; flex: none; display: flex; flex-direction: column; gap: var(--space-3); width: 24rem; max-height: 100%; padding: var(--space-4); box-sizing: border-box; overflow: auto;
   background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-container, 12px); box-shadow: var(--shadow-popover); }
+.po-pwrap { position: sticky; top: 0; flex: none; display: flex; max-height: 100%; }
+.po-pwrap > .po-panel { position: relative; width: 100%; }
+.po-grip { position: absolute; z-index: 2; left: -10px; top: 0; bottom: 0; width: 12px; display: flex; align-items: center; justify-content: center; cursor: col-resize; touch-action: none; outline: none; }
+.po-grip i { display: block; width: 4px; height: 36px; border-radius: 2px; background: var(--border-standard); }
+.po-grip::before { content: ""; position: absolute; top: var(--space-2); bottom: var(--space-2); left: 5px; width: 2px; border-radius: 1px; background: var(--border-focus); opacity: 0; }
+.po-grip:hover i, .po-grip:focus-visible i, .po-grip[data-state="drag"] i { background: var(--border-focus); }
+.po-grip:hover::before, .po-grip:focus-visible::before, .po-grip[data-state="drag"]::before { opacity: .55; }
+.po-gripTip { position: absolute; left: 16px; bottom: var(--space-6, 32px); width: max-content; padding: var(--space-1) var(--space-2); pointer-events: none; opacity: 0; transition: opacity 120ms; }
+.po-grip:hover .po-gripTip, .po-grip:focus-visible .po-gripTip { opacity: 1; }
+.po-grip[data-state="drag"] .po-gripTip { opacity: 0; }
 .po-panel[data-sheet] { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; top: 38%; width: auto; max-height: none; border-radius: var(--radius-container, 12px) var(--radius-container, 12px) 0 0; }
 .po-scrim { position: absolute; z-index: 5; inset: 0; background: rgba(0, 0, 0, .28); }
 .po-phead { display: flex; align-items: center; gap: var(--space-2); }
