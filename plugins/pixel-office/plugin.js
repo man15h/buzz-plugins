@@ -40,6 +40,8 @@ const MUG_MS = 10 * 60 * 1000;
 // activity panel opens as a sheet over the page instead of beside it.
 const SMALL_PX = 640;
 const SHEET_PX = 960;
+// The walkway at the left of a compact floor, as wide as a walking agent.
+const WALKWAY_PX = 28;
 const RANGES = [
   { id: "15m", label: "15 min", ms: 15 * 60_000, threads: "Threads in these 15 minutes" },
   { id: "1h", label: "1 h", ms: 60 * 60_000, threads: "Threads in this hour" },
@@ -253,7 +255,7 @@ export function apply(ctx) {
             people.length > 0 &&
             h(
               "p",
-              { className: "buzz-content-header-description text-body-sm text-subtle po-m0" },
+              { className: "buzz-content-header-subtitle text-body-sm text-subtle po-m0" },
               `${plural(people.length, "agent")} · ${working} in a turn`,
             ),
         ),
@@ -400,7 +402,20 @@ export function apply(ctx) {
         if (rect?.width) spot = { x: rect.left - box.left + rect.width / 2, y: rect.bottom - box.top };
       } else spot = lastSpot.current.get(pubkey);
       if (!spot) return;
-      const leg = [seat, { x: seat.x, y: aisle }, { x: spot.x, y: aisle }, spot];
+      // With the lounge below the floor, keep to the aisles: along this row's
+      // aisle to the walkway at the floor's left edge, down it, then along the
+      // aisle under the last row (directly, from a desk in the last row).
+      const floor = room.current.querySelector(".po-floor")?.getBoundingClientRect();
+      let leg = [seat, { x: seat.x, y: aisle }, { x: spot.x, y: aisle }, spot];
+      if (floor && spot.y > floor.bottom - box.top) {
+        const edge = floor.left - box.left + WALKWAY_PX / 2;
+        const bottom = floor.bottom - box.top - 2 * scale;
+        // A desk in the last row already faces the bottom aisle: go straight.
+        leg =
+          aisle >= bottom - 4 * scale
+            ? [seat, { x: seat.x, y: bottom }, { x: spot.x, y: bottom }, spot]
+            : [seat, { x: seat.x, y: aisle }, { x: edge, y: aisle }, { x: edge, y: bottom }, { x: spot.x, y: bottom }, spot];
+      }
       return phase === "out" ? leg : leg.reverse();
     };
 
@@ -518,7 +533,8 @@ export function apply(ctx) {
     const seated = turn && !arriving;
     let state;
     if (seated) state = turn.state === "unknown" ? "unknown" : "working";
-    else if (!turn && move?.phase === "done") state = move.outcome === "error" ? "failed" : move.outcome === "stopped" ? "stopped" : "done";
+    else if (!turn && move?.phase === "done") state =
+        move.outcome === "error" ? "failed" : move.outcome === "stopped" ? "stopped" : move.outcome === "unknown" ? "unknown" : "done";
     else if (!turn && person.mark) state = person.mark;
     else state = "empty";
     const typing = seated && state === "working" && typingStep(trail?.latest);
@@ -1340,6 +1356,9 @@ function createLedger(viewer) {
         touched = true;
       }
     }
+    // Tool calls are only for turns the feed still runs; a turn that went
+    // quiet or dropped out of the feed loses its trail.
+    for (const id of trails.keys()) if (states.get(id) !== "working") trails.delete(id);
     if (touched) save();
     changed();
   }
@@ -2079,7 +2098,7 @@ const CSS = `
 :root[data-color-mode="dark"] .po-room { --po-fa: #2f3247; --po-fb: #2a2d40; }
 .po-wall { grid-column: 1 / -1; line-height: 0; }
 .po-floor { padding: var(--space-3) var(--space-4) var(--space-4); background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px; }
-.po-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--po-desk), 1fr)); gap: var(--space-4) var(--space-3); }
+.po-row { --po-gap: var(--space-3); display: grid; grid-template-columns: repeat(auto-fill, minmax(max(var(--po-desk), calc((100% - 2 * var(--po-gap)) / 3)), 1fr)); gap: var(--space-4) var(--po-gap); }
 .po-desk { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .po-desk[data-picked] .po-station { outline: 2px solid var(--border-focus); outline-offset: 4px; border-radius: 6px; }
 .po-bslot { display: flex; align-items: flex-end; justify-content: center; width: 100%; min-height: 66px; }
@@ -2097,7 +2116,9 @@ const CSS = `
 .po-frames { position: relative; display: inline-block; line-height: 0; }
 .po-frameB { position: absolute; left: 0; top: 0; opacity: 0; }
 .po-frames[data-typing] > .po-frameB { animation: po-flip 1s steps(1) infinite; }
+.po-frames[data-typing] > .po-art:first-child { animation: po-flipA 1s steps(1) infinite; }
 .po-frames[data-walking] > .po-frameB { animation: po-flip 250ms steps(1) infinite; }
+.po-frames[data-walking] > .po-art:first-child { animation: po-flipA 250ms steps(1) infinite; }
 .po-frames[data-blink] > .po-frameB { animation: po-blink var(--po-blink, 5s) steps(1) infinite; }
 .po-beside { position: absolute; }
 .po-screen { position: absolute; left: calc(10px * var(--s)); top: calc(1px * var(--s)); width: calc(40px * var(--s)); height: calc(21px * var(--s)); box-sizing: border-box;
@@ -2122,8 +2143,8 @@ const CSS = `
 .po-tagMark[data-mark="stopped"] { color: var(--text-subtle); }
 .po-walker { position: absolute; left: 0; top: 0; z-index: 4; pointer-events: none; }
 .po-room[data-small] { grid-template-columns: minmax(0, 1fr); }
-.po-room[data-small] .po-floor { padding: var(--space-2); }
-.po-room[data-small] .po-row { gap: var(--space-3) var(--space-1); }
+.po-room[data-small] .po-floor { padding: var(--space-2) var(--space-2) var(--space-2) ${WALKWAY_PX}px; }
+.po-room[data-small] .po-row { --po-gap: var(--space-1); gap: var(--space-3) var(--po-gap); }
 .po-room[data-small] .po-lounge { grid-row: 3; grid-column: 1; flex-direction: row; flex-wrap: wrap; align-items: center; border-left: 0; border-top: 1px solid var(--border-standard); }
 
 /* The activity panel: beside the room, or a sheet over the page */
@@ -2217,8 +2238,9 @@ const CSS = `
 /* Motion */
 .po-bubble[data-pop] { animation: po-pop 150ms ease-out; }
 .po-bstep[data-swap] { animation: po-in 120ms ease-out; }
-[data-fade] { animation: po-fade 150ms ease-out; }
+.po-page [data-fade] { animation: po-fade 150ms ease-out; }
 @keyframes po-flip { 0% { opacity: 0; } 50% { opacity: 1; } }
+@keyframes po-flipA { 0% { opacity: 1; } 50% { opacity: 0; } }
 @keyframes po-blink { 0% { opacity: 0; } 96% { opacity: 1; } }
 @keyframes po-cursor { 0% { opacity: 1; } 50% { opacity: 0; } }
 @keyframes po-pop { from { opacity: 0; transform: translateY(4px) scale(.96); } }

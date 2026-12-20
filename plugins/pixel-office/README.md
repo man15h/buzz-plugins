@@ -3,7 +3,7 @@
 See your agents as people in a small pixel-art office. **Office** in the left
 dock opens a page with two views:
 
-- **Office**: one desk per agent. An agent in a turn sits at its desk,
+- **Office**: one desk per agent, up to three a row. An agent in a turn sits at its desk,
   typing while a tool call is open, with a bubble that shows the thread's
   first line, the current step (Read, Edit, Run, Search, Fetch, Thinking,
   Writing) and how long the turn has run. Its monitor lists the turn's last
