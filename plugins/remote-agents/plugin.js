@@ -247,9 +247,12 @@ export function apply(ctx) {
         return h(
           block.ordered ? "ol" : "ul",
           { key, className: "rat-mdList" },
-          ...block.items.map((item, index) => h("li", { key: index }, inline(item))),
+          ...block.items.map((item, index) =>
+            h("li", { key: index, className: item.depth ? `rat-mdDepth${item.depth}` : undefined }, inline(item.text)),
+          ),
         );
       case "code":
+      case "table":
         return h("pre", { key, className: "rat-pre rat-mdCode" }, block.text);
       case "quote":
         return h("blockquote", { key, className: "rat-mdQuote" }, inline(block.text));
@@ -291,7 +294,9 @@ export function apply(ctx) {
     // Running turns sort by start, newest first, so cards hold still as
     // steps land. Only the top one starts open.
     const live = turns.filter((turn) => !turn.endedAt && states.get(turn.turnId) === "working");
-    const ended = turns.filter((turn) => !live.includes(turn));
+    // Ended turns sort by the time their day heading uses, so a turn that
+    // ends after midnight can't split a day into two headings.
+    const ended = turns.filter((turn) => !live.includes(turn)).sort((a, b) => turnTime(b) - turnTime(a));
     const [toggled, setToggled] = React.useState(() => new Map());
     const [shown, setShown] = React.useState(PAGE_SIZE);
     const now = useClock(live.length > 0);
@@ -362,7 +367,19 @@ export function apply(ctx) {
             h("span", null, dayLabel(day.at)),
             h("span", null, plural(counts.get(day.key) ?? day.turns.length, "turn")),
           ),
-          h("div", { className: "rat-rows" }, ...day.turns.map((turn) => h(Turn, turnProps(turn, true)))),
+          h(
+            "div",
+            { className: "rat-rows" },
+            ...day.turns.map((turn) =>
+              h(
+                React.Fragment,
+                { key: turn.turnId },
+                h(Turn, turnProps(turn, true)),
+                // Below its row, as under a card: the session began before it.
+                turn.newSession && h("p", { className: "text-caption rat-session rat-rowSession" }, "New session"),
+              ),
+            ),
+          ),
         ),
       ),
       ended.length > page.length &&
@@ -1275,6 +1292,7 @@ html[data-keyboard-navigation] .rat-cardHeader:focus-visible { outline: 2px soli
 .rat-rows { border: 1px solid var(--border-standard); border-radius: var(--radius-lg); overflow: hidden; }
 .rat-turnRow { max-width: none; }
 .rat-turnRow + .rat-turnRow { border-block-start: 1px solid var(--border-standard); }
+.rat-rowSession { padding: var(--space-1) var(--space-3); }
 .rat-turnRow > :not(.rat-rowHeader) { margin-inline: var(--space-3); }
 .rat-turnRow:has(> :nth-child(2)) { padding-block-end: var(--space-3); }
 .rat-rowHeader { width: 100%; min-height: var(--space-8, 2.5rem); padding: var(--space-2) var(--space-3); border: 0; background: none; color: var(--text-primary); font: inherit; text-align: start; cursor: pointer; }
@@ -1306,6 +1324,9 @@ html[data-keyboard-navigation] .rat-pill:focus-visible { outline: 2px solid var(
 .rat-mdHeading { color: var(--text-primary); font-weight: 600; }
 .rat-mdH1 { font-size: 1.125em; }
 .rat-mdList { display: flex; flex-direction: column; gap: var(--space-1); padding-inline-start: var(--space-5); }
+.rat-mdDepth1 { margin-inline-start: var(--space-5); }
+.rat-mdDepth2 { margin-inline-start: calc(var(--space-5) * 2); }
+.rat-mdDepth3 { margin-inline-start: calc(var(--space-5) * 3); }
 .rat-mdQuote { padding-inline-start: var(--space-3); border-inline-start: 2px solid var(--border-standard); color: var(--text-secondary); }
 .rat-mdRule { width: 100%; border: 0; border-block-start: 1px solid var(--border-standard); }
 .rat-mdInlineCode { padding: 0 var(--space-1); border-radius: var(--radius-sm, 4px); background: var(--surface-inset); font-family: var(--font-mono); font-size: 0.9em; }
@@ -1344,10 +1365,13 @@ function dayLabel(at) {
 
 // ---- Markdown, a small subset ----------------------------------------------
 // Blocks: ATX headings, paragraphs (hard-wrapped lines joined), - * + and 1.
-// lists (indented lines continue an item), ``` fences, > quotes and rules.
+// lists (indented items nest, other indented lines continue an item),
+// ``` fences, > quotes, rules, and pipe tables shown as preformatted text.
 // Anything else is a paragraph's text. Inline: `code`, **strong**, *em* and
 // [text](url) where url is http(s); other links stay as text. No _em_: it
 // would italicise snake_case names.
+const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+
 function markdownBlocks(text) {
   const blocks = [];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -1384,19 +1408,34 @@ function markdownBlocks(text) {
       blocks.push({ type: "rule" });
       continue;
     }
+    // A pipe table: a row with | over a --- | --- line, then rows with |.
+    if (trimmed.includes("|") && TABLE_RULE.test(lines[index + 1] ?? "")) {
+      flush();
+      const rows = [raw, lines[++index]];
+      while (index + 1 < lines.length && lines[index + 1].trim().includes("|")) rows.push(lines[++index]);
+      const indent = Math.min(...rows.map((row) => row.length - row.trimStart().length));
+      blocks.push({ type: "table", text: rows.map((row) => row.slice(indent).trimEnd()).join("\n") });
+      continue;
+    }
+    const indent = raw.length - raw.trimStart().length;
     const item = /^([-*+]|\d{1,9}[.)])\s+(.*)$/.exec(trimmed);
-    if (item && (raw.length - raw.trimStart().length < 2 || !list)) {
+    if (item && list && indent >= 2) {
+      // A nested item keeps its own line, indented one step per two spaces.
+      list.items.push({ text: item[2], depth: Math.min(Math.floor(indent / 2), 3) });
+      continue;
+    }
+    if (item) {
       const ordered = /\d/.test(item[1]);
       if (paragraph.length) flush();
       if (!list || list.ordered !== ordered) {
         list = { type: "list", ordered, items: [] };
         blocks.push(list);
       }
-      list.items.push(item[2]);
+      list.items.push({ text: item[2], depth: 0 });
       continue;
     }
     if (list && /^\s/.test(raw)) {
-      list.items[list.items.length - 1] += ` ${trimmed}`;
+      list.items[list.items.length - 1].text += ` ${trimmed}`;
       continue;
     }
     if (trimmed.startsWith(">")) {
