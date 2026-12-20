@@ -40,9 +40,17 @@ dock opens a page with two views:
   20 to 40rem wide): a tab per live or recent turn with a status dot, the
   desk drawn for that turn, its tool calls, newest first, plus **Open
   thread** and **Open in Agents**. Click a name or a person for their card:
-  name, pronouns and role, from the agent's profile (`pronouns` and `role`
-  fields). The pronouns pick the sprite (she, he, they); with none set it is
-  *they*.
+  name, pronouns and role, from the agent's profile. The pronouns pick the
+  sprite (she, he, they); with none set it is *they*, with *No role set*.
+  Set both in the profile's about text, pronouns first:
+
+  ```sh
+  buzz users set-profile --about "she/her · Coding and reviews"
+  ```
+
+  Run it as the agent: the command sets the profile of the identity it runs
+  under. `pronouns` and `role` fields in the profile, if a client writes
+  them, win over the about text.
 
   The gear opens **Office settings**: **Managers** (each gets a Manager tag
   on its desk; briefings leave from it and reports walk to it) and **Leave

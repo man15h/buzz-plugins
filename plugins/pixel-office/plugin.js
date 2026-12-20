@@ -378,7 +378,7 @@ export function apply(ctx) {
       let stop;
       try {
         stop = profiles.subscribe?.(() => setVersion((value) => value + 1), list);
-        profiles.ensure?.(list);
+        Promise.resolve(profiles.ensure?.(list)).catch(() => {});
       } catch {}
       return () => (typeof stop === "function" ? stop() : undefined);
     }, [profiles, ids]);
@@ -470,7 +470,7 @@ export function apply(ctx) {
               ),
             ].slice(0, 4);
             if (targets.length)
-              next.set(event.pubkey, { who: event.pubkey, targets, index: 0, since: now, channelId, line: messageLine(event.content) });
+              next.set(event.pubkey, { who: event.pubkey, targets, index: 0, since: now, sent: at, channelId, line: messageLine(event.content) });
           }
           if (next) commit(next);
         });
@@ -503,19 +503,25 @@ export function apply(ctx) {
 
     // Visits move on after VISIT_MS (a line waits up to QUEUE_MS); a visit
     // past its last desk ends.
+    // A visitor that leaves the line for the desk starts its visit then.
+    const wasQueued = React.useRef(new Set());
     React.useEffect(() => {
       let changed = false;
       const next = new Map();
       for (const [who, visit] of visits) {
         const limit = plan.queued.has(who) ? QUEUE_MS : VISIT_MS;
         let current = visit;
-        if (now - visit.since > limit) {
+        if (wasQueued.current.has(who) && !plan.queued.has(who)) {
+          current = { ...visit, since: now };
+          changed = true;
+        } else if (now - visit.since > limit) {
           current = { ...visit, index: visit.index + 1, since: now };
           changed = true;
         }
         if (current.index < current.targets.length && plan.byKey.has(who)) next.set(who, current);
         else changed = true;
       }
+      wasQueued.current = new Set(plan.queued);
       if (changed) setVisits(next);
     }, [now]);
 
@@ -727,7 +733,7 @@ export function apply(ctx) {
                 h(Art, { svg: art("back"), width, height }),
                 h(Art, { svg: art("type"), width, height, className: "po-frameB" }),
               )
-            : h(Art, { svg: art(pose), width, height }),
+            : h("span", { key: pose ?? "away", className: "po-frames", "data-fade": reduced ? "" : undefined }, h(Art, { svg: art(pose), width, height })),
           entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], small }),
         ),
         shown.map((other, index) =>
@@ -779,7 +785,7 @@ export function apply(ctx) {
 
   // Someone at another agent's desk: briefing it, reporting, or checking
   // in on a failed turn ("?").
-  function Visitor({ visit, side, dark, scale, plan, profiles, walking, anchorRef, onCard }) {
+  function Visitor({ visit, side, dark, reduced, scale, plan, profiles, walking, anchorRef, onCard }) {
     const person = plan.byKey.get(visit.who);
     const look = React.useMemo(() => looks(visit.who), [visit.who]);
     const pronoun = profiles.get(visit.who)?.pronoun;
@@ -787,7 +793,7 @@ export function apply(ctx) {
     const rows = check ? LEAN : BIG_FRONT;
     return h(
       "span",
-      { className: "po-visitor", "data-side": side, "data-check": check ? "" : undefined, "data-away": walking(visit.who) ? "" : undefined },
+      { className: "po-visitor", "data-side": side, "data-check": check ? "" : undefined, "data-away": walking(visit.who) ? "" : undefined, "data-fade": reduced ? "" : undefined },
       h(
         "span",
         { className: "po-bubble po-say text-caption", "data-check": check ? "" : undefined },
@@ -804,25 +810,25 @@ export function apply(ctx) {
 
   // Reports that find a manager mid-turn line up at its desk, numbered,
   // with a note in the aisle.
-  function Queue({ visits, host, dark, scale, small, plan, profiles, walking, anchorRef, onCard }) {
+  function Queue({ visits, host, dark, reduced, scale, small, plan, profiles, walking, anchorRef, onCard }) {
     const first = visits[0];
     return h(
       "span",
       { className: "po-queue", "data-small": small ? "" : undefined },
       visits.map((visit, index) => {
         const person = plan.byKey.get(visit.who);
-        return h(QueueSpot, { key: visit.who, visit, index, person, dark, scale, profiles, walking, anchorRef, onCard });
+        return h(QueueSpot, { key: visit.who, visit, index, person, dark, reduced, scale, profiles, walking, anchorRef, onCard });
       }),
       h(
         "span",
         { className: "po-bubble po-qnote text-caption" },
         h("b", null, icon("hand-stop", 12), `In line · ${visits.length} waiting at the desk`),
-        h("span", null, `${host.name} is mid-turn. Next up: ${plan.byKey.get(first.who)?.name}${first.line ? `, “${first.line}”` : ""}`),
+        h("span", null, `${host.name} ${first.busy ? "is mid-turn" : "has a visitor"}. Next up: ${plan.byKey.get(first.who)?.name}${first.line ? `, “${first.line}”` : ""}`),
       ),
     );
   }
 
-  function QueueSpot({ visit, index, person, dark, scale, profiles, walking, anchorRef, onCard }) {
+  function QueueSpot({ visit, index, person, dark, reduced, scale, profiles, walking, anchorRef, onCard }) {
     const look = React.useMemo(() => looks(visit.who), [visit.who]);
     return h(
       "button",
@@ -832,6 +838,7 @@ export function apply(ctx) {
         ref: anchorRef(visit.who),
         "data-anchor": "figure",
         "data-away": walking(visit.who) ? "" : undefined,
+        "data-fade": reduced ? "" : undefined,
         onClick: (event) => onCard(visit.who, event.currentTarget),
       },
       h(Art, { svg: personArt(BIG_FRONT, dark, look, profiles.get(visit.who)?.pronoun), width: 12 * scale, height: 23 * scale }),
@@ -890,6 +897,7 @@ export function apply(ctx) {
         className: seat ? "po-person po-sitter" : "po-person",
         style: seat ? { left: `${seat[0] * scale}px`, top: `${(seat[1] + 6) * scale}px` } : undefined,
         "data-away": walking(person.pubkey) ? "" : undefined,
+        "data-fade": reduced ? "" : undefined,
         title: `${person.name}: ${restingLine(person, today)}`,
         "aria-haspopup": "dialog",
         onClick: (event) => onCard(person.pubkey, event.currentTarget),
@@ -966,6 +974,15 @@ export function apply(ctx) {
         globalThis.removeEventListener?.("pointerdown", onDown);
       };
     }, [onClose, sheet]);
+    // Keep the card inside the room, which clips what overflows it.
+    React.useLayoutEffect(() => {
+      const card = ref.current;
+      const room = card?.offsetParent;
+      if (sheet || !at || !card || !room) return;
+      const half = card.offsetWidth / 2;
+      const left = Math.min(Math.max(at.x, half + 8), room.clientWidth - half - 8);
+      card.style.left = `${left}px`;
+    });
     return h(
       "div",
       {
@@ -987,8 +1004,8 @@ export function apply(ctx) {
     );
   }
 
-  // The live turn a desk's bubble and main monitor follow by default: the
-  // one with the newest tool call, else the newest.
+  // A desk's speech bubble: the thread's first line, the current step and
+  // the turn's running time.
   function Bubble({ turn, step, line, now, small, reduced }) {
     const elapsed = h("span", { className: "po-el" }, clock(now - turn.start));
     const [glyph, verb, rest] = stepParts(step, turn);
@@ -1187,12 +1204,13 @@ export function apply(ctx) {
       const saved = Number(globalThis.localStorage?.getItem(PANEL_KEY));
       return Number.isFinite(saved) && saved >= PANEL_MIN && saved <= PANEL_MAX ? saved : PANEL_REM;
     });
-    const set = React.useCallback((next) => {
+    const set = React.useCallback((next, { save = true } = {}) => {
       const rem = Math.round(Math.min(PANEL_MAX, Math.max(PANEL_MIN, next)) * 4) / 4;
       setWidth(rem);
-      try {
-        globalThis.localStorage?.setItem(PANEL_KEY, String(rem));
-      } catch {}
+      if (save)
+        try {
+          globalThis.localStorage?.setItem(PANEL_KEY, String(rem));
+        } catch {}
     }, []);
     return [width, set];
   }
@@ -1210,8 +1228,13 @@ export function apply(ctx) {
       const target = event.currentTarget;
       target.setPointerCapture?.(event.pointerId);
       setState("drag");
-      const move = (next) => onWidth(w0 + (x0 - next.clientX) / rem);
+      let last = w0;
+      const move = (next) => {
+        last = w0 + (x0 - next.clientX) / rem;
+        onWidth(last, { save: false });
+      };
       const up = () => {
+        onWidth(last);
         target.removeEventListener("pointermove", move);
         target.removeEventListener("pointerup", up);
         target.removeEventListener("pointercancel", up);
@@ -1877,8 +1900,13 @@ function profileCard(profiles, pubkey) {
   try {
     content = object(JSON.parse(profiles?.event?.(pubkey)?.content ?? "null"));
   } catch {}
-  const role = firstLine(str(content?.role)).slice(0, 80);
-  const pronouns = firstLine(str(content?.pronouns)).slice(0, 24);
+  // Buzz's profile editor writes only name, avatar, about and nip05, so
+  // `about` works too: "she/her · Coding and reviews".
+  const about = firstLine(str(content?.about));
+  const [lead, ...rest] = about.split(/\s*·\s*/);
+  const said = /^(she|he|they)(\/[a-z]+)*$/i.test(lead ?? "") ? lead : "";
+  const role = (firstLine(str(content?.role)) || (said ? rest.join(" · ") : about)).slice(0, 80);
+  const pronouns = (firstLine(str(content?.pronouns)) || said).slice(0, 24);
   const word = pronouns.toLowerCase().split(/[\s/,]+/)[0];
   const pronoun = word === "she" || word === "he" || word === "they" ? word : undefined;
   return { role, pronouns, pronoun };
@@ -1971,8 +1999,12 @@ function floorPlan({ people, book, visits, asking, settings, channels, now, toda
     if (!visitor || !host || to === visit.who) continue;
     const kind = managers.has(visit.who) && !host.live && host.person.mark === "failed" ? "check" : managers.has(to) && !managers.has(visit.who) ? "report" : "brief";
     const list = visitorsAt.get(to) ?? [];
-    const inLine = (kind === "report" && host.live) || list.some((one) => !one.queued);
-    list.push({ ...visit, to, kind, queued: inLine });
+    // The mention itself wakes the manager, so only a turn begun before the
+    // visit counts as busy.
+    const began = visit.index ? visit.since : (visit.sent ?? visit.since);
+    const busy = kind === "report" && host.person.live.some((turn) => turn.start < began);
+    const inLine = busy || list.some((one) => !one.queued);
+    list.push({ ...visit, to, kind, queued: inLine, busy });
     visitorsAt.set(to, list);
     if (inLine) queued.add(visit.who);
     visitor.loc = { kind: inLine ? "queue" : "visit", to };
@@ -2408,7 +2440,7 @@ function recordEvents(record) {
 const isSubagent = (input) =>
   !!input && (typeof input.subagent_type === "string" || (typeof input.description === "string" && typeof input.prompt === "string"));
 
-// Running subagents and an open approval prompt, from a live turn's trail.
+// Running subagents, from a live turn's trail.
 const helperCount = (trail) =>
   trail?.calls.filter((call) => call.helper && call.status !== "completed" && call.status !== "failed").length ?? 0;
 
@@ -2723,7 +2755,7 @@ const BIG_WALK1 = [
   "PPP......PPP",
   "BBB......BBB",
 ];
-const BIG_WALK2 = BIG_WALK1.map((row) => [...row].reverse().join(""));
+const BIG_WALK2 = BIG_WALK1.map((row, index) => (index < 11 ? row : [...row].reverse().join("")));
 // Seated on a lobby seat, facing front.
 const BIG_SIT = [
   ...TOP,
@@ -2839,10 +2871,12 @@ function restyle(rows, pronoun) {
         if (from + index < out.length) out[from + index] = over(out[from + index], top);
       });
     }
-  } else if (out[0] === TOP[0] && out[0].length === 12) {
-    out.splice(0, 9, ...HEADS[pronoun]);
+  } else if (out[0].startsWith(TOP[0])) {
+    // Front-facing, 12 wide or wider (the lean): the head is the first 12.
+    const pad = out[0].slice(12);
+    out.splice(0, 9, ...HEADS[pronoun].map((row) => row + pad));
     if (pronoun === "she")
-      for (let row = 9; row < Math.min(9 + SHE_FRONT_SIDES, out.length); row++) out[row] = `HH${out[row].slice(2, 10)}HH`;
+      for (let row = 9; row < Math.min(9 + SHE_FRONT_SIDES, out.length); row++) out[row] = `HH${out[row].slice(2, 10)}HH${out[row].slice(12)}`;
   }
   restyled.set(key, out);
   return out;
