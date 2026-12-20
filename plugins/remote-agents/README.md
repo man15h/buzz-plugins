@@ -54,7 +54,7 @@ token stay.
   "Yesterday", "Thu 17 Dec"), each heading counting that day's turns: a tick
   for Completed, Failed and Stopped by name, then the channel, the thread's
   first line and the time. A row opens in place, with the duration beside the
-  time. Twenty rows show at first; "Show older turns" adds twenty more. Inside
+  time. "New session" marks where a session began, under its first turn. Twenty rows show at first; "Show older turns" adds twenty more. Inside
   a turn the request and plan come first, then the steps, newest first. Works best with the Agent Activity plugin on as well. It shows
   only turns that happened while Buzz was open on this device: the plugin
   saves each one in this browser's storage (IndexedDB) for 30 days, at most
@@ -71,7 +71,8 @@ token stay.
   any app that can read your user account's app data may be able to use the
   key. Removing an agent clears its saved turns.
 - **Instructions:** the agent's instructions as formatted text (headings,
-  lists, code, quotes and http(s) links; nothing is read as HTML), with a
+  lists with nested items, code, quotes and http(s) links, tables as plain
+  preformatted text; nothing is read as HTML), with a
   Copy button. They are read-only: change them on the server.
 - **Not available:** stopping a single turn, and editing instructions from
   Buzz.
