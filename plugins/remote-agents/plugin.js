@@ -262,7 +262,11 @@ export function apply(ctx) {
   function markdownList(list, key) {
     return h(
       list.ordered ? "ol" : "ul",
-      { key, className: `rat-mdList ${list.ordered ? "rat-mdOl" : "rat-mdUl"}` },
+      {
+        key,
+        className: `rat-mdList ${list.ordered ? "rat-mdOl" : "rat-mdUl"}`,
+        start: list.ordered && list.start !== 1 ? list.start : undefined,
+      },
       ...list.items.map((item, index) =>
         h("li", { key: index }, inline(item.text), ...item.lists.map((child, at) => markdownList(child, at))),
       ),
@@ -1435,17 +1439,20 @@ function markdownBlocks(text) {
     const item = /^([-*+]|\d{1,9}[.)])\s+(.*)$/.exec(trimmed);
     if (item) {
       const ordered = /\d/.test(item[1]);
+      // A blank line ends a list, so each ordered list keeps the number its
+      // first item was written with: "1. A", blank, "2. B" still reads 1, 2.
+      const start = ordered ? parseInt(item[1], 10) : undefined;
       if (paragraph.length) flush();
       while (levels.length > 1 && indent < levels[levels.length - 1].indent) levels.pop();
       const inner = levels[levels.length - 1];
       if (inner && indent >= inner.indent + 2 && levels.length <= MAX_LIST_DEPTH) {
         // Nested one level under the item above, however deep the indent.
-        const child = { ordered, items: [] };
+        const child = { ordered, start, items: [] };
         inner.list.items[inner.list.items.length - 1].lists.push(child);
         levels.push({ indent, list: child });
       } else if (inner && inner.list.ordered !== ordered) {
         // Same level, other kind: a new list beside it.
-        const sibling = { ordered, items: [] };
+        const sibling = { ordered, start, items: [] };
         if (levels.length === 1) {
           list = { type: "list", ...sibling };
           blocks.push(list);
@@ -1456,7 +1463,7 @@ function markdownBlocks(text) {
           levels[levels.length - 1] = { indent: inner.indent, list: sibling };
         }
       } else if (!inner) {
-        list = { type: "list", ordered, items: [] };
+        list = { type: "list", ordered, start, items: [] };
         blocks.push(list);
         levels = [{ indent, list }];
       }
