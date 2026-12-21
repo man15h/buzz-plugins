@@ -599,7 +599,7 @@ export function apply(ctx) {
     // aisles, down to AISLE_MIN. On a taller page they grow to fill it anyway.
     React.useLayoutEffect(() => {
       const scroller = room.current?.closest(".po-scroll");
-      if (!scroller) return;
+      if (!scroller || small) return;
       const height = scroller.clientHeight;
       const slack = scroller.clientHeight - scroller.scrollHeight;
       const count = Math.max(1, rows.length);
@@ -3654,7 +3654,6 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
   border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; }
 .po-tab:hover { color: var(--text-primary); }
 .po-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--border-focus); font-weight: 600; }
-.po-tsub { color: var(--text-subtle); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
 .po-tdot { flex: none; display: inline-block; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--text-subtle); }
 .po-tdot[data-status="working"] { background: var(--icon-success); }
 .po-tdot[data-status="done"] { background: none; border: 1.5px solid var(--icon-success); }
