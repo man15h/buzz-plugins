@@ -441,6 +441,8 @@ export function apply(ctx) {
     const [asking, setAsking] = React.useState(() => new Map());
     // The same check with another agent as the one asked.
     const [crewWait, setCrewWait] = React.useState(() => new Map());
+    const crewSeen = React.useRef(crewWait);
+    crewSeen.current = crewWait;
     const crewKeys = people.map((person) => person.pubkey).join(",");
     React.useEffect(() => {
       if (!session?.thread || !viewer || !wanted) {
@@ -448,7 +450,10 @@ export function apply(ctx) {
         return setAsking(new Map());
       }
       const found = new Map();
-      const crewFound = new Map();
+      // A wait carries over while its agent stays wanted: a new view's first
+      // snapshot may hold only what the session has cached.
+      const still = new Set(wanted.split(",").map((entry) => entry.split("|")[0]));
+      const crewFound = new Map([...crewSeen.current].filter(([pubkey]) => still.has(pubkey)));
       const crew = new Set(crewKeys.split(","));
       const stops = [];
       for (const entry of wanted.split(",")) {
@@ -463,7 +468,9 @@ export function apply(ctx) {
           const snapshot = view.snapshot();
           const since = askedSince([snapshot.root, ...(snapshot.replies ?? [])], pubkey, viewer);
           const onCrew = since ? undefined : crewAskedSince([snapshot.root, ...(snapshot.replies ?? [])], pubkey, crew);
-          if (onCrew?.at !== crewFound.get(pubkey)?.at || onCrew?.who !== crewFound.get(pubkey)?.who) {
+          // Shown as soon as it is seen; dropped only by a ready snapshot.
+          const settled = onCrew || snapshot.status === "ready";
+          if (settled && (onCrew?.at !== crewFound.get(pubkey)?.at || onCrew?.who !== crewFound.get(pubkey)?.who)) {
             if (onCrew) crewFound.set(pubkey, onCrew);
             else crewFound.delete(pubkey);
             setCrewWait(new Map(crewFound));
@@ -481,8 +488,8 @@ export function apply(ctx) {
           view.dispose?.();
         });
       }
-      // A run starts from what it finds: a wait it no longer sees is gone.
-      setCrewWait(new Map(crewFound));
+      // Waits of agents no longer wanted are gone.
+      if (crewFound.size !== crewSeen.current.size || [...crewFound].some(([pubkey, wait]) => crewSeen.current.get(pubkey) !== wait)) setCrewWait(new Map(crewFound));
       return () => stops.forEach((stop) => stop());
     }, [session, viewer, wanted, crewKeys]);
     return [asking, crewWait];
