@@ -443,7 +443,10 @@ export function apply(ctx) {
     const [crewWait, setCrewWait] = React.useState(() => new Map());
     const crewKeys = people.map((person) => person.pubkey).join(",");
     React.useEffect(() => {
-      if (!session?.thread || !viewer || !wanted) return setAsking(new Map());
+      if (!session?.thread || !viewer || !wanted) {
+        setCrewWait((current) => (current.size ? new Map() : current));
+        return setAsking(new Map());
+      }
       const found = new Map();
       const crewFound = new Map();
       const crew = new Set(crewKeys.split(","));
@@ -478,6 +481,8 @@ export function apply(ctx) {
           view.dispose?.();
         });
       }
+      // A run starts from what it finds: a wait it no longer sees is gone.
+      setCrewWait(new Map(crewFound));
       return () => stops.forEach((stop) => stop());
     }, [session, viewer, wanted, crewKeys]);
     return [asking, crewWait];
@@ -588,7 +593,8 @@ export function apply(ctx) {
     const layout = (scale, xmax) => {
       const extra = Math.min(xmax, most);
       const chip = xmax > 0 && most > xmax;
-      let deskPx = (deskWidth(extra, SEAT_MIN) + (chip ? 12 : 0)) * scale;
+      // A small room draws DESK_W seats; a wider one grows them from SEAT_MIN.
+      let deskPx = (deskWidth(extra, small ? DESK_W : SEAT_MIN) + (chip ? 12 : 0)) * scale;
       const gap = small ? 16 : 32;
       const pad = small ? WALKWAY_PX + 8 : 48;
       const lobbyPx = (LOBBY_PX * scale) / 3;
@@ -808,7 +814,10 @@ export function apply(ctx) {
     const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
     const pronoun = profiles.get(person.pubkey)?.pronoun;
     const here = entry.loc.kind === "desk" && !walking(person.pubkey);
-    const pose = here ? (entry.pose === "wake" ? (column === 0 ? "wakeR" : "wakeL") : entry.pose) : undefined;
+    // A visitor stands at the outer end of the desk it visits; a woken agent
+    // turns to it.
+    const visitSide = column === 0 ? "left" : "right";
+    const pose = here ? (entry.pose === "wake" ? (visitSide === "left" ? "wakeL" : "wakeR") : entry.pose) : undefined;
     const shown = entry.rest.slice(0, xmax);
     const extra = shown.length;
     const art = (sprite) => deskArt({ state: entry.state, dark, look, pronoun, pose: sprite, extra, seat, helpers: here && entry.live ? entry.helpers : 0 });
@@ -819,8 +828,6 @@ export function apply(ctx) {
     const beside = visitors.find((visit) => !visit.queued);
     const line_ = visitors.filter((visit) => visit.queued);
     const manager = settings.managers.includes(person.pubkey);
-    // A visitor stands at the outer end of the desk it visits.
-    const visitSide = column === 0 ? "left" : "right";
     return h(
       "div",
       { className: "po-desk", "data-pubkey": person.pubkey, "data-visit": beside ? visitSide : undefined, "data-picked": picked ? "" : undefined, "data-queue": line_.length ? "" : undefined },
@@ -918,8 +925,8 @@ export function apply(ctx) {
           type: "button",
           className: "po-bubble po-say po-blink text-caption",
           "data-check": check ? "" : undefined,
-          title: `Open the thread: ${visit.line || person?.name}`,
-          "aria-label": `Open the thread: ${visit.line || person?.name}`,
+          title: visit.root ? `Open the thread: ${visit.line || person?.name}` : "Open the channel",
+          "aria-label": visit.root ? `Open the thread: ${visit.line || person?.name}` : "Open the channel",
           onClick: () => openThread({ channelId: visit.channelId, root: visit.root }),
         },
         check ? h("b", null, "?") : h(React.Fragment, null, h("span", { className: "po-bgo", "aria-hidden": true }, pic("chevron-right", 10)), pic(visit.kind === "report" ? "git-pull-request" : "message-forward", 12), h("span", null, visit.line || "…")),
