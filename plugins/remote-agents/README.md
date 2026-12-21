@@ -54,8 +54,10 @@ token stay.
   "Yesterday", "Thu 17 Dec"), each heading counting that day's turns: a tick
   for Completed, Failed and Stopped by name, then the channel, the thread's
   first line and the time. A row opens in place, with the duration beside the
-  time. "New session" marks where a session began, under its first turn. Twenty rows show at first; "Show older turns" adds twenty more. Inside
-  a turn the request and plan come first, then the steps, newest first. Works best with the Agent Activity plugin on as well. It shows
+  time. "New session" marks where a session began, under its first turn.
+  Twenty rows show at first; "Show older turns" adds twenty more. Inside a
+  turn the request and plan come first, then the steps, newest first. Works
+  best with the Agent Activity plugin on as well. It shows
   only turns that happened while Buzz was open on this device: the plugin
   saves each one in this browser's storage (IndexedDB) for 30 days, at most
   5,000 records, so they survive a reload. Saved turns are encrypted with a

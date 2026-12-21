@@ -244,13 +244,7 @@ export function apply(ctx) {
           inline(block.text),
         );
       case "list":
-        return h(
-          block.ordered ? "ol" : "ul",
-          { key, className: "rat-mdList" },
-          ...block.items.map((item, index) =>
-            h("li", { key: index, className: item.depth ? `rat-mdDepth${item.depth}` : undefined }, inline(item.text)),
-          ),
-        );
+        return markdownList(block, key);
       case "code":
       case "table":
         return h("pre", { key, className: "rat-pre rat-mdCode" }, block.text);
@@ -261,6 +255,18 @@ export function apply(ctx) {
       default:
         return h("p", { key, className: "rat-mdParagraph" }, inline(block.text));
     }
+  }
+
+  // Each nested list is its own ol or ul inside its item, so it keeps its own
+  // numbering and never counts in the parent's.
+  function markdownList(list, key) {
+    return h(
+      list.ordered ? "ol" : "ul",
+      { key, className: `rat-mdList ${list.ordered ? "rat-mdOl" : "rat-mdUl"}` },
+      ...list.items.map((item, index) =>
+        h("li", { key: index }, inline(item.text), ...item.lists.map((child, at) => markdownList(child, at))),
+      ),
+    );
   }
 
   function inline(text) {
@@ -1323,10 +1329,12 @@ html[data-keyboard-navigation] .rat-pill:focus-visible { outline: 2px solid var(
 .rat-markdown > * { margin: 0; }
 .rat-mdHeading { color: var(--text-primary); font-weight: 600; }
 .rat-mdH1 { font-size: 1.125em; }
-.rat-mdList { display: flex; flex-direction: column; gap: var(--space-1); padding-inline-start: var(--space-5); }
-.rat-mdDepth1 { margin-inline-start: var(--space-5); }
-.rat-mdDepth2 { margin-inline-start: calc(var(--space-5) * 2); }
-.rat-mdDepth3 { margin-inline-start: calc(var(--space-5) * 3); }
+/* Buzz's Tailwind reset sets list-style: none on ol and ul; set it back. */
+.rat-mdList { margin: 0; padding-inline-start: var(--space-5); list-style-position: outside; }
+.rat-mdOl { list-style-type: decimal; }
+.rat-mdUl { list-style-type: disc; }
+.rat-mdUl .rat-mdUl { list-style-type: circle; }
+.rat-mdList > li + li, .rat-mdList .rat-mdList { margin-block-start: var(--space-1); }
 .rat-mdQuote { padding-inline-start: var(--space-3); border-inline-start: 2px solid var(--border-standard); color: var(--text-secondary); }
 .rat-mdRule { width: 100%; border: 0; border-block-start: 1px solid var(--border-standard); }
 .rat-mdInlineCode { padding: 0 var(--space-1); border-radius: var(--radius-sm, 4px); background: var(--surface-inset); font-family: var(--font-mono); font-size: 0.9em; }
@@ -1370,17 +1378,23 @@ function dayLabel(at) {
 // Anything else is a paragraph's text. Inline: `code`, **strong**, *em* and
 // [text](url) where url is http(s); other links stay as text. No _em_: it
 // would italicise snake_case names.
-const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/;
+// Nested lists below a top-level list, at most.
+const MAX_LIST_DEPTH = 3;
 
 function markdownBlocks(text) {
   const blocks = [];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   let paragraph = [];
   let list;
+  // The open lists, outermost first: { indent, list }. An item indented past
+  // the innermost one's marker nests under its last item.
+  let levels = [];
   const flush = () => {
     if (paragraph.length) blocks.push({ type: "paragraph", text: paragraph.join(" ") });
     paragraph = [];
     list = undefined;
+    levels = [];
   };
   for (let index = 0; index < lines.length; index++) {
     const raw = lines[index];
@@ -1419,23 +1433,39 @@ function markdownBlocks(text) {
     }
     const indent = raw.length - raw.trimStart().length;
     const item = /^([-*+]|\d{1,9}[.)])\s+(.*)$/.exec(trimmed);
-    if (item && list && indent >= 2) {
-      // A nested item keeps its own line, indented one step per two spaces.
-      list.items.push({ text: item[2], depth: Math.min(Math.floor(indent / 2), 3) });
-      continue;
-    }
     if (item) {
       const ordered = /\d/.test(item[1]);
       if (paragraph.length) flush();
-      if (!list || list.ordered !== ordered) {
+      while (levels.length > 1 && indent < levels[levels.length - 1].indent) levels.pop();
+      const inner = levels[levels.length - 1];
+      if (inner && indent >= inner.indent + 2 && levels.length <= MAX_LIST_DEPTH) {
+        // Nested one level under the item above, however deep the indent.
+        const child = { ordered, items: [] };
+        inner.list.items[inner.list.items.length - 1].lists.push(child);
+        levels.push({ indent, list: child });
+      } else if (inner && inner.list.ordered !== ordered) {
+        // Same level, other kind: a new list beside it.
+        const sibling = { ordered, items: [] };
+        if (levels.length === 1) {
+          list = { type: "list", ...sibling };
+          blocks.push(list);
+          levels = [{ indent, list }];
+        } else {
+          const parent = levels[levels.length - 2].list;
+          parent.items[parent.items.length - 1].lists.push(sibling);
+          levels[levels.length - 1] = { indent: inner.indent, list: sibling };
+        }
+      } else if (!inner) {
         list = { type: "list", ordered, items: [] };
         blocks.push(list);
+        levels = [{ indent, list }];
       }
-      list.items.push({ text: item[2], depth: 0 });
+      levels[levels.length - 1].list.items.push({ text: item[2], lists: [] });
       continue;
     }
     if (list && /^\s/.test(raw)) {
-      list.items[list.items.length - 1].text += ` ${trimmed}`;
+      const items = levels[levels.length - 1].list.items;
+      items[items.length - 1].text += ` ${trimmed}`;
       continue;
     }
     if (trimmed.startsWith(">")) {
@@ -1447,6 +1477,7 @@ function markdownBlocks(text) {
       continue;
     }
     list = undefined;
+    levels = [];
     paragraph.push(trimmed);
   }
   flush();
