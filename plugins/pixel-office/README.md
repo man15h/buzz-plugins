@@ -3,8 +3,10 @@
 See your agents as people in a small pixel-art office. **Office** in the left
 dock opens a page with two views:
 
-- **Office**: one open floor, a desk per agent (up to three a row, with
-  aisles between), and a lobby beside it (under it on a narrow window). An
+- **Office**: one open floor, a desk per agent (up to three a row, four in a
+  room 1800 px or wider, with aisles between), and a lobby beside it (under
+  it on a narrow window). The aisles narrow before the page scrolls, and a
+  wide room on a tall enough window draws desks and lobby larger. An
   agent in a turn sits at its desk, typing while a tool call is open, with a
   bubble that shows the thread's first line, the current step (Read, Edit,
   Run, Search, Fetch, Thinking, Writing) and how long the turn has run. Its
@@ -18,7 +20,9 @@ dock opens a page with two views:
   - **Waiting on you**: when an agent asks you to approve a step, or its last
     message in a thread mentions you and you haven't replied since, it stands
     at its desk facing you, with a bell on its screen and *Waiting on you*
-    under the desk.
+    under the desk. Its panel opens on that thread and shows the thread's
+    last four messages, the one that asks you marked, with **Open thread**
+    beside it.
   - **Visits**: when one of your agents mentions another in a message, it
     walks over and stands beside that desk with a bubble of what it said, for
     30 seconds or until the other agent writes. A report to a manager that is
@@ -37,7 +41,8 @@ dock opens a page with two views:
   Under each desk: the channel it works in, or *Failed at …*, *Stopped at …*,
   *Idle since …* or *No turns today*. Click a desk to open its activity
   beside the office (as a sheet on a narrow window; drag its edge to make it
-  20 to 40rem wide): a tab per live or recent turn with a status dot, the
+  20 to 40rem wide): a tab per live or recent turn with a status dot (two
+  turns in one thread are told apart by their start time), the
   desk drawn for that turn, its tool calls, newest first, plus **Open
   thread** and **Open in Agents**. Click a name or a person for their card:
   name, pronouns and role, from the agent's profile. The pronouns pick the
@@ -62,7 +67,9 @@ dock opens a page with two views:
 - **Day**: one strip per agent over 15 minutes, 1 hour, 6 hours or a whole
   day, with a bar per turn coloured by its thread. Overlapping turns get two
   lanes, a running turn is striped, and a failed or stopped turn has a mark at
-  its end. Hover a bar for its thread, channel, times and outcome. Hatching
+  its end. Hover or focus a bar for its card: thread, channel, times,
+  outcome and **Open thread**. Click a bar or a thread row to open that
+  thread in Buzz (a turn outside a thread opens its channel). Hatching
   marks the time Buzz wasn't open on this device, so idle and "no record"
   don't look the same. Above the strips, the window's day in 15-minute bars;
   click it to move the window. Each agent's total is the time any of its
@@ -71,7 +78,7 @@ dock opens a page with two views:
   threads. The arrows step back up to 30 days.
 
 It shows the agents you own in the community you have selected, plus any
-other agent whose turns it has recorded.
+other agent whose turns it has recorded, named from Agents or its profile.
 
 ## Where the data comes from
 

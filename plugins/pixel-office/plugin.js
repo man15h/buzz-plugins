@@ -37,8 +37,15 @@ const VISIT_MS = 30_000;
 const QUEUE_MS = 10 * 60 * 1000;
 // Thread views open to see who waits on the viewer.
 const ASK_VIEWS = 16;
+// Messages the panel shows from the thread that waits on the viewer.
+const LAST_MESSAGES = 4;
 // The lobby beside the floor: 24rem, or 15rem when the floor needs room.
 const LOBBY_PX = 384;
+// A room this wide seats four a row.
+const WIDE_PX = 1800;
+// The aisles between desk rows, at most and at least.
+const AISLE_MAX = 88;
+const AISLE_MIN = 48;
 const SLIM_LOBBY_PX = 240;
 const DONE_MS = 2000;
 // An agent idle this long holds a mug.
@@ -65,6 +72,9 @@ export function apply(ctx) {
   const React = ctx.react;
   const h = React.createElement;
   const relay = ctx.relay;
+  // Buzz's shared controls; absent on older hosts, where the plugin draws its
+  // own with the host's classes.
+  const ui = ctx.reflect?.get?.("ui");
 
   // Keep the activity feed on while the plugin runs (leases are counted, so
   // Buzz's own Activity and other plugins hold theirs too), fold every record
@@ -182,6 +192,26 @@ export function apply(ctx) {
     return text;
   }
 
+  // The first lines of several threads' root messages, by `channel:root`.
+  function useRootLines(session, pairs) {
+    const ids = pairs.map(([channelId, rootId]) => `${channelId}:${rootId}`).join(",");
+    const [lines, setLines] = React.useState(() => new Map());
+    React.useEffect(() => {
+      if (!session?.thread || !ids) return setLines((current) => (current.size ? new Map() : current));
+      const found = new Map();
+      const stops = ids.split(",").map((key) => {
+        const [channelId, rootId] = key.split(":");
+        return readRootLine(session, channelId, rootId, (line) => {
+          if (found.get(key) === line) return;
+          found.set(key, line);
+          setLines(new Map(found));
+        });
+      });
+      return () => stops.forEach((stop) => stop?.());
+    }, [session, ids]);
+    return lines;
+  }
+
   // ---- Navigation ------------------------------------------------------------
 
   const openAgent = (pubkey) =>
@@ -227,13 +257,18 @@ export function apply(ctx) {
     const [gear, setGear] = React.useState(false);
     const close = React.useCallback(() => setPicked(undefined), []);
     const closeGear = React.useCallback(() => setGear(false), []);
-    const people = React.useMemo(() => cast(roster, book, viewer), [roster, book, book?.version(), viewer]);
+    const listed = React.useMemo(() => cast(roster, book, viewer), [roster, book, book?.version(), viewer]);
     const [settings, setSettings] = useSettings(viewer);
-    const profiles = useProfiles(session, people.map((person) => person.pubkey));
+    const profiles = useProfiles(session, listed.map((person) => person.pubkey));
+    const people = React.useMemo(() => named(listed, profiles), [listed, profiles]);
     const asking = useAsking(session, people, viewer);
     const [visits, setVisits] = useVisits(session, people);
-    // Waiting on the viewer counts as in a turn.
-    const working = people.filter((person) => person.live.length || asking.has(person.pubkey)).length;
+    // Waiting on the viewer (asked after a turn, or every live turn waits on
+    // an approval) is counted apart from being in a turn.
+    const waits = (person) =>
+      asking.has(person.pubkey) || (person.live.length > 0 && person.live.every((turn) => book?.trail(turn.agent, turn.id)?.asking));
+    const waitingCount = people.filter(waits).length;
+    const working = people.filter((person) => person.live.length && !waits(person)).length;
     let body;
     if (!session || !book) body = h(Empty, { icon: "building", title: "Not connected", text: "The office opens once Buzz is connected." });
     else if (!session.agentActivity)
@@ -263,7 +298,7 @@ export function apply(ctx) {
         visits,
         setVisits,
       });
-    else body = h(DayView, { session, book, people, channels, dark, small });
+    else body = h(DayView, { session, book, people, channels, dark, small, waiting: new Set(people.filter(waits).map((person) => person.pubkey)) });
     return h(
       "div",
       { ref: page, className: "po-page", "data-small": small ? "" : undefined },
@@ -280,7 +315,7 @@ export function apply(ctx) {
             h(
               "p",
               { className: "buzz-content-header-subtitle text-body-sm text-subtle po-m0" },
-              `${plural(people.length, "agent")} · ${working} in a turn`,
+              [plural(people.length, "agent"), `${working} in a turn`, waitingCount > 0 && `${waitingCount} waiting on you`].filter(Boolean).join(" · "),
             ),
         ),
         h(
@@ -486,9 +521,11 @@ export function apply(ctx) {
     const { session, book, people, channels, dark, reduced, small, sheet, picked, onPick, onClose, settings, profiles, asking, visits, setVisits } = props;
     const now = useClock(true, 1000);
     const today = startOfDay(now);
-    const scale = small ? 2 : 3;
     const room = React.useRef(null);
     const roomWidth = useWidth(room);
+    // The page's height, and how tall the aisles are: they give way down to
+    // AISLE_MIN before the page scrolls.
+    const [view, setView] = React.useState({ height: 0, aisle: AISLE_MAX });
     const [picks, setPicks] = React.useState(() => new Map());
     const [card, setCard] = React.useState();
     const [panelWidth, setPanelWidth] = usePanelWidth();
@@ -526,22 +563,49 @@ export function apply(ctx) {
     }, [now]);
 
     // The floor's shape: one desk width for every desk (the widest), as many
-    // a row as fit (three at most), and a lobby that slims before the floor
-    // drops to one desk a row.
+    // a row as fit (three at most, four in a room WIDE_PX or wider), and a
+    // lobby that slims before the floor drops to one desk a row. The gap
+    // between desks stops at one desk width. A wide room draws at 4x when its
+    // rows still fit the page's height at 4x.
     const xmax = small ? 1 : 2;
     const extra = Math.min(xmax, Math.max(0, ...[...plan.entries.values()].map((entry) => entry.rest.length)));
     const chip = [...plan.entries.values()].some((entry) => entry.rest.length > xmax);
-    const deskPx = (deskWidth(extra) + (chip ? 12 : 0)) * scale;
-    const gap = small ? 16 : 32;
-    const pad = small ? WALKWAY_PX + 8 : 48;
-    const fits = (count, width) => count * deskPx + (count - 1) * gap + pad <= width;
-    const slim = !small && roomWidth > 0 && !fits(2, roomWidth - LOBBY_PX);
-    const floorWidth = small ? roomWidth : roomWidth - (slim ? SLIM_LOBBY_PX : LOBBY_PX);
-    let perRow = small ? 2 : 3;
-    while (perRow > 1 && roomWidth > 0 && !fits(perRow, floorWidth)) perRow--;
+    const layout = (scale) => {
+      const deskPx = (deskWidth(extra) + (chip ? 12 : 0)) * scale;
+      const gap = small ? 16 : 32;
+      const pad = small ? WALKWAY_PX + 8 : 48;
+      const lobbyPx = (LOBBY_PX * scale) / 3;
+      const fits = (count, width) => count * deskPx + (count - 1) * gap + pad <= width;
+      const slim = !small && roomWidth > 0 && !fits(2, roomWidth - lobbyPx);
+      const floorWidth = small ? roomWidth : roomWidth - (slim ? SLIM_LOBBY_PX : lobbyPx);
+      let perRow = small ? 2 : roomWidth >= WIDE_PX ? 4 : 3;
+      while (perRow > 1 && roomWidth > 0 && !fits(perRow, floorWidth)) perRow--;
+      const free = perRow > 1 ? (floorWidth - pad - perRow * deskPx) / (perRow - 1) : 0;
+      const rowCount = Math.ceil(people.length / perRow);
+      // Wall, the floor's top padding, and per row its bubble, desk, name
+      // tag, caption and the aisle under it at its least.
+      const tall = 72 + 12 + rowCount * (66 + DESK_H * scale + 52 + AISLE_MIN + 20);
+      return { scale, deskPx, perRow, slim, lobbyPx, rowCount, tall, gap: Math.max(gap, Math.min(deskPx, free)) };
+    };
+    const at3 = layout(small ? 2 : 3);
+    const at4 = !small && roomWidth >= WIDE_PX && view.height > 0 ? layout(4) : undefined;
+    // The page also holds the line under the room.
+    const shape = at4 && at4.perRow >= at3.perRow && at4.tall + 36 <= view.height ? at4 : at3;
+    const { scale, perRow, slim } = shape;
     const rows = [];
     for (let index = 0; index < people.length; index += perRow) rows.push(people.slice(index, index + perRow));
     const kind = small ? "pair" : slim ? "sofa" : "full";
+    // Fit the room to the page: when it scrolls, take the overflow out of the
+    // aisles, down to AISLE_MIN. On a taller page they grow to fill it anyway.
+    React.useLayoutEffect(() => {
+      const scroller = room.current?.closest(".po-scroll");
+      if (!scroller) return;
+      const height = scroller.clientHeight;
+      const slack = scroller.clientHeight - scroller.scrollHeight;
+      const count = Math.max(1, rows.length);
+      const aisle = Math.round(Math.min(AISLE_MAX, Math.max(AISLE_MIN, view.aisle + slack / count)));
+      if (height !== view.height || aisle !== view.aisle) setView({ height, aisle });
+    });
 
     // Walks: when someone's place changes (desk, a visit, the line, the
     // lobby), a walker goes from where it stood to the new spot along the
@@ -598,7 +662,7 @@ export function apply(ctx) {
       if (picked?.pubkey !== pubkey) onPick(pubkey);
     };
 
-    const shared = { plan, dark, reduced, scale, small, now, today, book, session, channels, profiles, settings, walking, anchorRef, onCard: openCard };
+    const shared = { plan, dark, reduced, scale, small, now, today, book, session, channels, profiles, settings, asking, people, walking, anchorRef, onCard: openCard };
     const lobby = [...plan.entries.values()].filter((entry) => entry.loc.kind === "lobby").map((entry) => entry.person);
     const cardPerson = card && plan.byKey.get(card.pubkey);
     return h(
@@ -609,7 +673,14 @@ export function apply(ctx) {
         { className: "po-main" },
         h(
           "section",
-          { ref: room, className: "po-room", "data-small": small ? "" : undefined, "data-slim": slim ? "" : undefined, "aria-label": "Office" },
+          {
+            ref: room,
+            className: "po-room",
+            "data-small": small ? "" : undefined,
+            "data-slim": slim ? "" : undefined,
+            "aria-label": "Office",
+            style: small ? undefined : { "--po-lobby": `${slim ? SLIM_LOBBY_PX : shape.lobbyPx}px`, "--po-aisle": `${view.aisle}px` },
+          },
           h("div", { className: "po-wall", "aria-hidden": true }, h(Art, { svg: wallArt(dark, small ? 100 : 300, now), height: 18 * 4, stretch: true })),
           h(
             "div",
@@ -620,7 +691,7 @@ export function apply(ctx) {
                 { key: index },
                 h(
                   "div",
-                  { className: "po-row", style: { "--po-n": perRow } },
+                  { className: "po-row", style: { "--po-n": perRow, "--po-dw": `${shape.deskPx}px`, "--po-gap": `${shape.gap}px` } },
                   row.map((person, column) =>
                     h(Desk, {
                       key: person.pubkey,
@@ -1276,21 +1347,34 @@ export function apply(ctx) {
 
   // One agent's turns as tabs, each with a drawing of its desk on that turn
   // and its steps. Ended turns keep their tab while they're recent.
-  function Panel({ person, entry, plan, session, book, channels, now, today, dark, sheet, picks, profiles, settings, small, xmax, onTab, onClose }) {
+  function Panel({ person, entry, plan, session, book, channels, now, today, dark, sheet, picks, profiles, settings, asking, people, small, xmax, onTab, onClose }) {
     const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
     const pronoun = profiles.get(person.pubkey)?.pronoun;
-    const tabs = panelTabs(person, book, settings, now, today);
-    const selected = tabs.find((tab) => tab.turn.id === picks.get(person.pubkey)) ?? tabs.find((tab) => tab.turn.id === entry?.main?.turn.id) ?? tabs[0];
     const live = person.live.length;
+    // After a turn, the agent waits on the viewer in its latest turn's thread.
+    const askedAt = live ? undefined : asking.get(person.pubkey);
+    const asked = askedAt !== undefined ? person.latest : undefined;
+    const tabs = panelTabs(person, book, settings, now, today, asked);
+    const waitTab = tabs.find((tab) => tab.status === "waiting");
+    // Opens on the turn picked, else the desk's, else the one that waits on
+    // the viewer, else the newest.
+    const selected =
+      tabs.find((tab) => tab.turn.id === picks.get(person.pubkey)) ??
+      tabs.find((tab) => tab.turn.id === entry?.main?.turn.id) ??
+      waitTab ??
+      tabs.at(-1);
     const where = [...new Set(person.live.map((turn) => channelName(channels, turn.channelId)).filter(Boolean))].join(", ");
-    const state = live ? [live === 1 ? "In a turn" : `In ${live} turns`, where].filter(Boolean).join(" · ") : restingLine(person, today);
+    let state;
+    if (entry?.waiting) {
+      const since = askedAt ?? Math.min(...person.live.map((turn) => book?.trail(turn.agent, turn.id)?.asking?.at ?? Infinity));
+      const place = channelName(channels, (asked ?? person.live[0])?.channelId);
+      state = ["Waiting on you", place, Number.isFinite(since) && `since ${time(since)}`].filter(Boolean).join(" · ");
+    } else state = live ? [live === 1 ? "In a turn" : `In ${live} turns`, where].filter(Boolean).join(" · ") : restingLine(person, today);
     React.useEffect(() => {
       const onKey = (event) => event.key === "Escape" && onClose();
       globalThis.addEventListener?.("keydown", onKey);
       return () => globalThis.removeEventListener?.("keydown", onKey);
     }, [onClose]);
-    const dupes = new Map();
-    for (const tab of tabs) dupes.set(tab.turn.channelId, (dupes.get(tab.turn.channelId) ?? 0) + 1);
     return h(
       "aside",
       { className: "po-panel", "data-sheet": sheet ? "" : undefined, "aria-label": `${person.name}'s activity` },
@@ -1298,48 +1382,28 @@ export function apply(ctx) {
         "div",
         { className: "po-phead" },
         h("span", { className: "po-avatar" }, h(Art, { svg: personArt(BIG_HEAD, dark, look, pronoun), width: 12 * 3, height: 9 * 3 })),
-        h("div", { className: "po-pwho" }, h("b", { className: "text-body" }, person.name), h("span", { className: "text-caption text-subtle po-ell" }, state)),
+        h(
+          "div",
+          { className: "po-pwho" },
+          h("b", { className: "text-body" }, person.name),
+          h("span", { className: "text-caption text-subtle po-ell po-pstate", "data-waiting": entry?.waiting ? "" : undefined }, entry?.waiting && icon("bell", 13), state),
+        ),
         h(IconButton, { label: "Close", onClick: onClose }, icon("x", 16)),
       ),
       h(
         "div",
         { className: "po-acts" },
         selected &&
-          h(
-            "button",
-            {
-              type: "button",
-              "data-buzz-ui": "",
-              className: "buzz-button",
-              "data-variant": "subtle",
-              "data-size": "sm",
-              "data-button-shape": "capsule",
-              onClick: () => openThread(selected.turn),
-            },
-            h("span", { className: "buzz-button-label po-bl" }, icon("message-circle", 14), selected.turn.root ? "Open thread" : "Open channel"),
-          ),
-        h(
-          "button",
-          {
-            type: "button",
-            "data-buzz-ui": "",
-            className: "buzz-button",
-            "data-variant": "plain",
-            "data-size": "sm",
-            "data-button-shape": "capsule",
-            onClick: () => openAgent(person.pubkey),
-          },
-          h("span", { className: "buzz-button-label po-bl" }, icon("user", 14), "Open in Agents"),
-        ),
+          h(Button, { variant: "subtle", onClick: () => openThread(selected.turn) }, icon("message-circle", 14), selected.turn.root ? "Open thread" : "Open channel"),
+        h(Button, { variant: "ghost", onClick: () => openAgent(person.pubkey) }, icon("user", 14), "Open in Agents"),
       ),
-      tabs.length > 1 &&
-        h(TabStrip, { tabs, selected, session, channels, dupes, sheet, onSelect: (tab) => onTab(person.pubkey, tab.turn.id) }),
+      tabs.length > 1 && h(TurnTabs, { tabs, selected, session, channels, sheet, onSelect: (tab) => onTab(person.pubkey, tab.turn.id) }),
       selected
         ? h(
             "div",
-            { className: "po-tpanel", role: tabs.length > 1 ? "tabpanel" : undefined },
+            { className: "po-tpanel", role: tabs.length > 1 && !ui?.Tabs ? "tabpanel" : undefined },
             h(PanelDesk, { tab: selected, entry, dark, look, pronoun, small, xmax }),
-            h(TurnCard, { tab: selected, session, book, channels, now }),
+            h(TurnCard, { tab: selected, session, book, channels, now, person, people, askedAt: selected === waitTab ? askedAt : undefined }),
           )
         : h("p", { className: "text-body-sm text-subtle po-m0" }, "Not in a turn. Its steps show here while it works."),
     );
@@ -1368,7 +1432,45 @@ export function apply(ctx) {
     );
   }
 
-  function TabStrip({ tabs, selected, session, channels, dupes, sheet, onSelect }) {
+  // The turn tabs: Buzz's own Tabs, or on a host without them the strip
+  // drawn here. A tab's name is its channel; tabs that share a channel add
+  // the thread's first words, and tabs that share a thread add the time the
+  // turn started.
+  function TurnTabs({ tabs, selected, session, channels, sheet, onSelect }) {
+    const count = new Map();
+    for (const tab of tabs)
+      for (const key of [tab.turn.channelId, threadKey(tab.turn)]) count.set(key, (count.get(key) ?? 0) + 1);
+    const wanted = tabs.filter((tab) => count.get(tab.turn.channelId) > 1 && count.get(threadKey(tab.turn)) === 1 && tab.turn.root);
+    const lines = useRootLines(session, wanted.map((tab) => [tab.turn.channelId, tab.turn.root]));
+    const labels = new Map(
+      tabs.map((tab) => {
+        const name = channelName(channels, tab.turn.channelId) || (tab.turn.root ? "Thread" : "Turn");
+        const line = lines.get(`${tab.turn.channelId}:${tab.turn.root}`);
+        const words =
+          count.get(threadKey(tab.turn)) > 1 ? time(tab.turn.start) : count.get(tab.turn.channelId) > 1 && line ? line.split(": ").at(-1).split(/\s+/).slice(0, 2).join(" ") : "";
+        return [tab.turn.id, words ? `${name} · ${words}` : name];
+      }),
+    );
+    const dot = (tab) => h("i", { className: "po-tdot", "data-status": tab.status, role: "img", "aria-label": TAB_WORDS[tab.status] });
+    if (ui?.Tabs)
+      return h(
+        "div",
+        { className: "po-tabwrap", "data-host": "" },
+        h(ui.Tabs, {
+          label: "Turns",
+          variant: "panel",
+          value: selected?.turn.id ?? null,
+          onValueChange: (id) => {
+            const tab = tabs.find((one) => one.turn.id === id);
+            if (tab) onSelect(tab);
+          },
+          items: tabs.map((tab) => ({ value: tab.turn.id, label: labels.get(tab.turn.id), icon: dot(tab) })),
+        }),
+      );
+    return h(TabStrip, { tabs, selected, labels, dot, sheet, onSelect });
+  }
+
+  function TabStrip({ tabs, selected, labels, dot, sheet, onSelect }) {
     const strip = React.useRef(null);
     const [ends, setEnds] = React.useState({ left: false, right: false });
     const measure = React.useCallback(() => {
@@ -1417,8 +1519,8 @@ export function apply(ctx) {
               tabIndex: tab === selected ? 0 : -1,
               onClick: () => onSelect(tab),
             },
-            h("i", { className: "po-tdot", "data-status": tab.status, role: "img", "aria-label": TAB_WORDS[tab.status] }),
-            h(TabLabel, { tab, session, channels, twin: (dupes.get(tab.turn.channelId) ?? 0) > 1 }),
+            dot(tab),
+            h("span", { className: "po-ell" }, labels.get(tab.turn.id)),
           ),
         ),
       ),
@@ -1426,16 +1528,7 @@ export function apply(ctx) {
     );
   }
 
-  // A tab's name: the channel, and the thread's first words when two turns
-  // share a channel.
-  function TabLabel({ tab, session, channels, twin }) {
-    const line = useRootLine(session, twin ? tab.turn.channelId : undefined, twin ? tab.turn.root : undefined);
-    const name = channelName(channels, tab.turn.channelId) || (tab.turn.root ? "Thread" : "Turn");
-    const words = twin && line ? line.split(": ").at(-1).split(/\s+/).slice(0, 2).join(" ") : "";
-    return h(React.Fragment, null, name, words && h("span", { className: "po-tsub" }, `· ${words}`));
-  }
-
-  function TurnCard({ tab, session, book, channels, now }) {
+  function TurnCard({ tab, session, book, channels, now, person, people, askedAt }) {
     const { turn, status } = tab;
     const line = useRootLine(session, turn.channelId, turn.root);
     const calls = [...(book?.trail(turn.agent, turn.id)?.calls ?? [])].reverse();
@@ -1464,14 +1557,69 @@ export function apply(ctx) {
           h("time", { className: "text-body po-callAt" }, shortTime(call.at)),
         );
       }),
-      turn.endedAt && !calls.length && h("p", { className: "text-body-sm text-subtle po-m0" }, "Its steps are kept only while it runs."),
+      askedAt !== undefined && turn.root
+        ? h(LastMessages, { turn, session, person, people, askedAt })
+        : turn.endedAt && !calls.length && h("p", { className: "text-body-sm text-subtle po-m0" }, "Its steps are kept only while it runs."),
+    );
+  }
+
+  // The waiting thread's last messages, read live while the panel is open and
+  // not kept. The agent's message that asks the viewer is marked, with Open
+  // thread beside it.
+  function LastMessages({ turn, session, person, people, askedAt }) {
+    const viewer = session?.viewer;
+    const [messages, setMessages] = React.useState([]);
+    React.useEffect(() => {
+      if (!session?.thread) return;
+      let view;
+      try {
+        view = session.thread(turn.channelId, turn.root);
+      } catch {
+        return;
+      }
+      const read = () => {
+        const snapshot = view.snapshot();
+        const list = [snapshot.root, ...(snapshot.replies ?? [])].filter((message) => message && str(message.content).trim());
+        setMessages(list.sort((a, b) => stamp(a) - stamp(b)).slice(-LAST_MESSAGES));
+      };
+      const stop = view.subscribe(read);
+      view.refresh?.()?.catch?.(() => {});
+      read();
+      return () => {
+        stop?.();
+        view.dispose?.();
+      };
+    }, [session, turn.channelId, turn.root]);
+    if (!messages.length) return null;
+    const names = new Map(people.map((one) => [one.pubkey, one.name]));
+    const who = (pubkey) => (pubkey === viewer ? "You" : names.get(pubkey) || profileCard(session?.profiles, pubkey).name || "Someone");
+    return h(
+      "div",
+      { className: "po-msgs" },
+      h("p", { className: "text-caption text-subtle po-m0" }, "Last messages in the thread"),
+      messages.map((message, index) => {
+        const asks = message.authorId === person.pubkey && stamp(message) === askedAt;
+        return h(
+          "div",
+          { key: message.id ?? index, className: "po-msg", "data-asks": asks ? "" : undefined },
+          h(
+            "div",
+            { className: "po-msgHead" },
+            h("span", { className: "text-body-sm po-msgWho po-ell" }, who(message.authorId)),
+            h("time", { className: "text-caption text-subtle" }, time(stamp(message))),
+            asks && (ui?.Badge ? h("span", { className: "po-msgMark" }, h(ui.Badge, { tone: "warning" }, h("span", { className: "po-bl" }, icon("bell", 12), "Waits on you"))) : h("span", { className: "po-msgMark po-badge text-caption" }, icon("bell", 12), "Waits on you")),
+          ),
+          h("p", { className: "text-body-sm po-m0 po-msgText" }, messageText(message.content)),
+          asks && h("div", { className: "po-msgAct" }, h(Button, { variant: "prominent", onClick: () => openThread(turn) }, icon("message-circle", 14), "Open thread")),
+        );
+      }),
     );
   }
 
 
   // ---- Day -------------------------------------------------------------------
 
-  function DayView({ session, book, people, channels, dark, small }) {
+  function DayView({ session, book, people, channels, dark, small, waiting }) {
     const [rangeId, setRangeId] = React.useState("1h");
     // The window's end (or, for 24 h, a time inside its day); none while it
     // follows now.
@@ -1601,7 +1749,7 @@ export function apply(ctx) {
                 "span",
                 { className: "po-wt" },
                 h("span", { className: "text-body-sm po-ell" }, person.name),
-                h("span", { className: "text-caption text-subtle po-ell" }, rowStatus(person, turns, whole, small, today)),
+                h("span", { className: "text-caption text-subtle po-ell" }, rowStatus(person, turns, whole, small, today, waiting.has(person.pubkey))),
               ),
             ),
             h(
@@ -1621,6 +1769,7 @@ export function apply(ctx) {
                   whole,
                   two,
                   channels,
+                  session,
                   colour: colours.get(threadKey(turn)),
                   onTip: small ? undefined : setTip,
                 }),
@@ -1704,37 +1853,50 @@ export function apply(ctx) {
     );
   }
 
-  function StripTurn({ turn, person, from, length, whole, two, colour, onTip }) {
+  // A turn's bar. Pressing it opens its thread. Pointing at or focusing it
+  // shows its card beside the bar: Buzz's PreviewCard, which stays open while
+  // the pointer crosses into it, or on an older host a card drawn here.
+  function StripTurn({ turn, person, from, length, whole, two, colour, session, channels, onTip }) {
     const start = Math.max(turn.start, from);
     const end = Math.min(turn.end, from + length);
     const mark = turn.outcome === "error" ? "failed" : turn.outcome === "stopped" ? "stopped" : undefined;
     const running = turn.state === "working";
-    const show = () => onTip?.({ agent: person.pubkey, name: person.name, turn, left: (end - from) / length });
-    return h(
-      "span",
+    const right = (end - from) / length > 0.6;
+    const hosted = !!ui?.PreviewCard && !!onTip;
+    const show = () => onTip?.({ agent: person.pubkey, name: person.name, turn, start: (start - from) / length, end: (end - from) / length, right });
+    const bar = h(
+      "button",
       {
+        type: "button",
         className: "po-turn",
         "data-live": running ? "" : undefined,
         "data-sliver": whole ? "" : undefined,
         "data-partial": turn.partial ? "" : undefined,
         "data-lane": two ? String(turn.lane + 1) : undefined,
         style: { ...place(start, Math.max(end, start), from, length), background: colour },
-        tabIndex: onTip ? 0 : undefined,
-        onMouseEnter: show,
-        onFocus: show,
-        onMouseLeave: () => onTip?.(undefined),
-        onBlur: () => onTip?.(undefined),
+        "aria-label": `${person.name}, ${channelName(channels, turn.channelId) || "turn"}, ${time(turn.start)}. ${turn.root ? "Open thread" : "Open channel"}`,
+        onClick: () => openThread(turn),
+        ...(hosted
+          ? {}
+          : { onMouseEnter: show, onFocus: show, onMouseLeave: () => onTip?.(undefined), onBlur: () => onTip?.(undefined) }),
       },
       mark && h("span", { className: "po-tmark", "data-mark": mark }),
     );
+    if (!hosted) return bar;
+    return h(
+      ui.PreviewCard,
+      { trigger: bar, side: right ? "left" : "right", align: "center", "aria-label": person.name },
+      h(TipBody, { turn, name: person.name, session, channels }),
+    );
   }
 
-  function Tip({ tip, session, channels }) {
-    const { turn } = tip;
+  // What a turn's card says: the thread, who, where, when, how it ended, and
+  // Open thread.
+  function TipBody({ turn, name, session, channels, plain }) {
     const line = useRootLine(session, turn.channelId, turn.root);
     const outcome = turn.endedAt ? (OUTCOMES[turn.outcome] ?? "ended") : turn.state === "working" ? "running" : "status unknown";
     const detail = [
-      tip.name,
+      name,
       channelName(channels, turn.channelId),
       `${turn.partial ? "already running" : time(turn.start)}–${turn.endedAt ? time(turn.endedAt) : "now"}`,
       span(turn.end - turn.start),
@@ -1742,32 +1904,55 @@ export function apply(ctx) {
     ]
       .filter(Boolean)
       .join(" · ");
-    const right = tip.left > 0.6;
+    return h(
+      "div",
+      { className: "po-tipBody" },
+      h("b", { className: "text-body-sm" }, line || (turn.root ? "Thread" : "Outside a thread")),
+      h("span", { className: "text-caption text-subtle" }, detail),
+      !plain &&
+        h(
+          "div",
+          { className: "po-tipAct" },
+          h(Button, { variant: "subtle", shape: "control", onClick: () => openThread(turn) }, icon("message-circle", 14), turn.root ? "Open thread" : "Open channel", icon("chevron-right", 14)),
+        ),
+    );
+  }
+
+  // The card on a host without PreviewCard: beside the bar, never over it.
+  function Tip({ tip, session, channels }) {
     return h(
       "div",
       {
         "data-buzz-ui": "",
         className: "buzz-popover-popup po-tip text-caption",
         role: "tooltip",
-        style: right ? { right: `calc(${pct(1 - tip.left)} + 10px)` } : { left: `calc(${pct(tip.left)} + 10px)` },
+        style: tip.right ? { right: `calc(${pct(1 - tip.start)} + 10px)` } : { left: `calc(${pct(tip.end)} + 10px)` },
       },
-      h("b", { className: "text-body-sm" }, line || (turn.root ? "Thread" : "Outside a thread")),
-      h("span", { className: "text-subtle" }, detail),
+      h(TipBody, { turn: tip.turn, name: tip.name, session, channels, plain: true }),
     );
   }
 
+  // A thread in the window. Pressing it opens the thread: Buzz's
+  // NavigationItem, or on an older host a row button drawn here.
   function ThreadRow({ thread, session, channels, colour, picked, from, to }) {
     const line = useRootLine(session, thread.channelId, thread.root);
     const mine = picked && picked.turns.filter((turn) => threadKey(turn) === thread.key);
     const who = [...thread.by.entries()].sort((a, b) => b[1] - a[1]).map(([name, ms]) => `${name} ${span(ms)}`).join(", ");
-    return h(
-      "div",
-      { className: "po-thread text-body-sm", title: who },
-      h("span", { className: "po-sw", style: { background: colour } }),
-      h("span", { className: "po-ell" }, line || (thread.root ? "Thread" : "Outside a thread")),
+    const title = line || (thread.root ? "Thread" : "Outside a thread");
+    const total = clock(mine ? mine.reduce((sum, turn) => sum + clip(turn, from, to), 0) : thread.total);
+    const open = () => openThread(thread);
+    const swatch = h("span", { className: "po-sw", style: { background: colour }, "aria-hidden": true });
+    const trailing = h(
+      "span",
+      { className: "po-threadEnd" },
       h("span", { className: "text-caption text-subtle po-threadCh" }, channelName(channels, thread.channelId)),
-      h("span", { className: "po-tot" }, clock(mine ? mine.reduce((sum, turn) => sum + clip(turn, from, to), 0) : thread.total)),
+      h("span", { className: "text-body-sm po-tot" }, total),
+      icon("chevron-right", 14),
     );
+    const label = `${title}, ${channelName(channels, thread.channelId) || "no channel"}, ${total}. ${who}`;
+    if (ui?.NavigationItem)
+      return h("div", { className: "po-threadNav", title: who }, h(ui.NavigationItem, { label: h("span", { className: "po-ell po-threadTitle" }, title), icon: swatch, trailing, onClick: open, "aria-label": label }));
+    return h("button", { type: "button", className: "po-thread text-body-sm", title: who, "aria-label": label, onClick: open }, swatch, h("span", { className: "po-ell po-threadTitle" }, title), trailing);
   }
 
   function Head({ person, dark }) {
@@ -1787,6 +1972,26 @@ export function apply(ctx) {
       className: ["po-art", className].filter(Boolean).join(" "),
       style: stretch ? { width: "100%", height, ...style } : style,
     });
+  }
+
+  // Buzz's Button: `subtle`, `ghost` or `prominent`, small, capsule. On a
+  // host without the ui service, the same look from the host's classes.
+  function Button({ variant = "subtle", size = "sm", shape = "capsule", onClick, title, children }) {
+    if (ui?.Button) return h(ui.Button, { variant, size, shape, onClick, title }, h("span", { className: "po-bl" }, children));
+    return h(
+      "button",
+      {
+        type: "button",
+        "data-buzz-ui": "",
+        className: "buzz-button",
+        "data-variant": variant === "ghost" ? "plain" : variant,
+        "data-size": size,
+        "data-button-shape": shape,
+        title,
+        onClick,
+      },
+      h("span", { className: "buzz-button-label po-bl" }, children),
+    );
   }
 
   function IconButton({ label, children, ...props }) {
@@ -1838,13 +2043,14 @@ export function apply(ctx) {
 
   // A Day row's status: what it is doing now, or for 24 h its turn count; on
   // a narrow page a mark and a time.
-  function rowStatus(person, turns, whole, small, today) {
+  function rowStatus(person, turns, whole, small, today, waiting) {
     if (small) {
-      const mark = person.live.length ? "live" : person.mark ?? "idle";
-      const at = person.live.length ? "Now" : person.latest ? time(person.latest.endedAt) : "—";
+      const mark = waiting ? "waiting" : person.live.length ? "live" : person.mark ?? "idle";
+      const at = waiting ? "Waiting" : person.live.length ? "Now" : person.latest ? time(person.latest.endedAt) : "—";
       return h(React.Fragment, null, h("i", { className: "po-dot", "data-mark": mark }), at);
     }
     if (whole) return turns.length ? plural(turns.length, "turn") : "No turns";
+    if (waiting) return "Waiting on you";
     if (person.live.length) return person.live.length === 1 ? "In a turn" : `In ${person.live.length} turns`;
     return restingLine(person, today);
   }
@@ -1909,7 +2115,17 @@ function profileCard(profiles, pubkey) {
   const pronouns = (firstLine(str(content?.pronouns)) || said).slice(0, 24);
   const word = pronouns.toLowerCase().split(/[\s/,]+/)[0];
   const pronoun = word === "she" || word === "he" || word === "they" ? word : undefined;
-  return { role, pronouns, pronoun };
+  const name = (firstLine(str(content?.display_name)) || firstLine(str(content?.name))).slice(0, 80);
+  return { role, pronouns, pronoun, name };
+}
+
+// An agent Agents doesn't name takes the name from its profile, and the list
+// is sorted again by the names it shows.
+function named(people, profiles) {
+  if (!people.some((person) => person.unnamed && profiles.get(person.pubkey)?.name)) return people;
+  return people
+    .map((person) => (person.unnamed && profiles.get(person.pubkey)?.name ? { ...person, name: profiles.get(person.pubkey).name, unnamed: false } : person))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 const stamp = (message) => message.createdAtMs ?? (message.createdAt ?? 0) * 1000;
@@ -1924,6 +2140,13 @@ function askedSince(messages, agent, viewer) {
   }
   return asked;
 }
+
+// A message's text for the panel: mentions as "@…", at most a few lines.
+const messageText = (content) =>
+  str(content)
+    .replace(/nostr:(npub|nprofile)1[0-9a-z]+/g, "@…")
+    .trim()
+    .slice(0, 400);
 
 const messageLine = (content) =>
   firstLine(str(content))
@@ -2017,17 +2240,18 @@ function floorPlan({ people, book, visits, asking, settings, channels, now, toda
 
 // The tabs in an agent's panel: its live turns and the ones that ended
 // lately (within "Leave desk after", at least 15 min; today for Never),
-// oldest first, eight at most.
-function panelTabs(person, book, settings, now, today) {
+// oldest first, eight at most. `asked` is the ended turn whose thread waits
+// on the viewer: it is always a tab, and reads as waiting.
+function panelTabs(person, book, settings, now, today, asked) {
   const since = settings.leave ? now - Math.max(settings.leave, 15) * 60_000 : today;
-  const turns = person.turns.filter((turn) => person.live.includes(turn) || (turn.endedAt && turn.endedAt >= since));
-  return turns
-    .sort((a, b) => b.start - a.start)
-    .slice(0, 8)
+  const turns = person.turns.filter((turn) => turn === asked || person.live.includes(turn) || (turn.endedAt && turn.endedAt >= since));
+  const newest = turns.sort((a, b) => b.start - a.start).slice(0, 8);
+  if (asked && !newest.includes(asked)) newest.splice(7, 1, asked);
+  return newest
     .sort((a, b) => a.start - b.start)
     .map((turn) => {
       const trail = book?.trail(turn.agent, turn.id);
-      return { turn, trail, status: turnStatus(turn, trail) };
+      return { turn, trail, status: turn === asked ? "waiting" : turnStatus(turn, trail) };
     });
 }
 
@@ -2090,13 +2314,18 @@ function route(from, to, geometry) {
 // first; `mark` is how its latest ended turn went, if badly.
 function cast(roster, book, viewer) {
   const people = new Map();
+  // Agents lists an agent the viewer doesn't own too; its name still names it.
+  const listed = new Map();
   for (const agent of roster?.agents ?? []) {
-    if (!agent?.pubkey || (agent.owner && viewer && agent.owner !== viewer)) continue;
-    if (!people.has(agent.pubkey)) people.set(agent.pubkey, { pubkey: agent.pubkey, name: agent.name || short(agent.pubkey) });
+    if (!agent?.pubkey) continue;
+    if (agent.name && !listed.has(agent.pubkey)) listed.set(agent.pubkey, agent.name);
+    if (agent.owner && viewer && agent.owner !== viewer) continue;
+    if (!people.has(agent.pubkey)) people.set(agent.pubkey, { pubkey: agent.pubkey, name: agent.name || short(agent.pubkey), unnamed: !agent.name });
   }
   const turns = book ? book.turns() : [];
   for (const turn of turns)
-    if (!people.has(turn.agent)) people.set(turn.agent, { pubkey: turn.agent, name: short(turn.agent) });
+    if (!people.has(turn.agent))
+      people.set(turn.agent, { pubkey: turn.agent, name: listed.get(turn.agent) ?? short(turn.agent), unnamed: !listed.has(turn.agent) });
   const byAgent = new Map();
   for (const turn of turns) {
     const list = byAgent.get(turn.agent) ?? [];
@@ -2116,15 +2345,18 @@ function cast(roster, book, viewer) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// A failed or stopped mark lasts past midnight, so its line names the day
+// too, and the desk and its caption agree.
 function restingLine(person, today) {
   const latest = person.latest;
+  const when = latest && (latest.endedAt < today ? `${dayLabel(latest.endedAt)}, ${time(latest.endedAt)}` : time(latest.endedAt));
+  if (person.mark === "failed") return `Failed at ${when}`;
+  if (person.mark === "stopped") return `Stopped at ${when}`;
   if (!latest || latest.endedAt < today) {
     const unknown = person.turns.some((turn) => !turn.endedAt && turn.start >= today);
     return unknown ? "Status unknown" : "No turns today";
   }
-  if (person.mark === "failed") return `Failed at ${time(latest.endedAt)}`;
-  if (person.mark === "stopped") return `Stopped at ${time(latest.endedAt)}`;
-  return `Idle since ${time(latest.endedAt)}`;
+  return `Idle since ${when}`;
 }
 
 // ---- The ledger ----------------------------------------------------------------
@@ -3221,15 +3453,15 @@ const CSS = `
 /* The room: wall, desk rows with aisles between, and the lobby */
 .po-body { flex: 1; min-height: 0; }
 .po-main { align-self: stretch; }
-.po-room { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 24rem; grid-template-rows: auto 1fr; border: 1px solid var(--border-standard); border-radius: var(--radius-card); overflow: hidden;
+.po-room { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) var(--po-lobby, 24rem); grid-template-rows: auto 1fr; border: 1px solid var(--border-standard); border-radius: var(--radius-card); overflow: hidden;
   --po-fa: #d8c7a8; --po-fb: #cfbc9a; --po-run: #c4ae88; --po-runEdge: #b29a72; --po-plank: #c9a77a; --po-plankB: #bf9d70; }
 :root[data-color-mode="dark"] .po-room { --po-fa: #2f3247; --po-fb: #2a2d40; --po-run: #262839; --po-runEdge: #3b3e57; --po-plank: #3a3346; --po-plankB: #352f40; }
-.po-room[data-slim] { grid-template-columns: minmax(0, 1fr) 15rem; }
 .po-wall { grid-column: 1 / -1; line-height: 0; }
 .po-floor { display: flex; flex-direction: column; padding: var(--space-3) var(--space-6, 24px) 0; background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px; }
-.po-row { display: grid; grid-template-columns: repeat(var(--po-n), max-content); justify-content: space-between; align-items: end; gap: var(--space-4) var(--space-6, 24px); }
-.po-row:has(> .po-desk:only-child) { justify-content: start; }
-.po-aisle { flex: 1 1 0; min-height: 88px; margin: var(--space-2) calc(-1 * var(--space-6, 24px)) var(--space-3); background: var(--po-run); border-block: 2px dashed var(--po-runEdge); opacity: .7; }
+.po-row { display: grid; grid-template-columns: repeat(var(--po-n), var(--po-dw, max-content)); justify-content: center; align-items: end; gap: var(--space-4) var(--po-gap, var(--space-6, 24px)); }
+.po-room[data-small] .po-row { justify-content: space-between; }
+.po-room[data-small] .po-row:has(> .po-desk:only-child) { justify-content: start; }
+.po-aisle { flex: 1 1 0; min-height: var(--po-aisle, 88px); margin: var(--space-2) calc(-1 * var(--space-6, 24px)) var(--space-3); background: var(--po-run); border-block: 2px dashed var(--po-runEdge); opacity: .7; }
 .po-aisle[data-last] { margin-bottom: 0; border-bottom: 0; }
 .po-desk { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; }
 .po-desk[data-queue] { margin-bottom: 116px; }
@@ -3382,6 +3614,8 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-phead { display: flex; align-items: center; gap: var(--space-2); }
 .po-avatar { display: grid; place-items: center; flex: none; width: 32px; height: 32px; overflow: hidden; border-radius: 36%; background: var(--surface-inset); }
 .po-pwho { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.po-pstate[data-waiting] { color: var(--text-warning); }
+.po-pstate .po-icon { margin-inline-end: var(--space-1); vertical-align: -2px; }
 .po-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .po-bl { display: inline-flex; align-items: center; gap: 6px; }
 .po-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--border-standard); border-radius: var(--radius-lg, 10px); }
@@ -3398,6 +3632,17 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-callRest { color: var(--text-subtle); }
 .po-callAt { flex: none; color: var(--text-subtle); font-variant-numeric: tabular-nums; }
 
+/* The waiting thread's last messages */
+.po-msgs { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.po-msg { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-row, 8px); background: var(--surface-inset); }
+.po-msg[data-asks] { background: var(--surface-categorical-amber); border-inline-start: 3px solid var(--border-warning); }
+.po-msgHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.po-msgWho { font-weight: 500; }
+.po-msgMark { flex: none; margin-inline-start: auto; }
+.po-badge { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); border-radius: 999px; background: var(--affordance-warning); color: var(--text-standard); }
+.po-msgText { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; white-space: pre-wrap; overflow-wrap: anywhere; }
+.po-msgAct { display: flex; }
+
 /* Turn tabs, and the desk drawn for the picked one */
 .po-tabwrap { position: relative; display: flex; align-items: center; min-width: 0; margin-inline: calc(-1 * var(--space-4)); padding-inline: var(--space-4); border-bottom: 1px solid var(--border-standard); }
 .po-tstrip { display: flex; gap: var(--space-1); min-width: 0; overflow-x: auto; scrollbar-width: none; }
@@ -3411,15 +3656,16 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--border-focus); font-weight: 600; }
 .po-tsub { color: var(--text-subtle); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
 .po-tdot { flex: none; display: inline-block; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--text-subtle); }
-.po-tdot[data-status="working"] { background: #2fa84f; }
-.po-tdot[data-status="done"] { background: none; border: 1.5px solid #2fa84f; }
+.po-tdot[data-status="working"] { background: var(--icon-success); }
+.po-tdot[data-status="done"] { background: none; border: 1.5px solid var(--icon-success); }
 .po-tdot[data-status="failed"] { border-radius: 0; background: var(--text-danger); clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%); }
 .po-tdot[data-status="stopped"] { border-radius: 1px; }
-.po-tdot[data-status="waiting"] { border-radius: 1px; background: #e09b1a; transform: rotate(45deg) scale(.9); }
+.po-tdot[data-status="waiting"] { border-radius: 1px; background: var(--text-warning); transform: rotate(45deg) scale(.9); }
 .po-tdot[data-status="unknown"] { background: none; border: 1.5px dashed var(--text-subtle); }
 .po-tmore { position: absolute; z-index: 1; top: 50%; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; transform: translateY(-50%); border: 1px solid var(--border-standard); border-radius: 50%; background: var(--surface-elevated); color: var(--text-secondary); cursor: pointer; }
 .po-tmore[aria-label="Earlier turns"] { left: 4px; }
 .po-tmore[aria-label="More turns"] { right: 4px; }
+.po-tabwrap[data-host] { display: block; border-bottom: 0; }
 .po-tpanel { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .po-pdesk { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-3); border-radius: var(--radius-lg, 10px); background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px;
   --po-fa: #d8c7a8; --po-fb: #cfbc9a; }
@@ -3451,7 +3697,8 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
   background-image: linear-gradient(90deg, var(--border-standard) 1px, transparent 1px); background-size: 25% 100%; }
 .po-srow[data-picked] .po-strip { outline: 2px solid var(--border-focus); }
 .po-strip[data-lanes] { height: 34px; }
-.po-turn { position: absolute; top: 3px; bottom: 3px; min-width: 4px; border-radius: 3px; }
+.po-turn { position: absolute; top: 3px; bottom: 3px; min-width: 4px; padding: 0; border: 0; border-radius: 3px; font: inherit; cursor: pointer; }
+.po-turn:hover { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 .po-turn[data-partial] { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .po-turn[data-lane="1"] { top: 3px; bottom: auto; height: 13px; }
 .po-turn[data-lane="2"] { top: 18px; bottom: auto; height: 13px; }
@@ -3464,7 +3711,9 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-future { position: absolute; top: 0; bottom: 0; right: 0; box-sizing: border-box; background: var(--surface-panel); border: 1px dashed var(--border-standard); border-left: 0; border-radius: 0 6px 6px 0; }
 .po-now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--border-focus); }
 .po-tot { text-align: right; font-variant-numeric: tabular-nums; }
-.po-tip { position: absolute; z-index: 3; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 2px; width: 17rem; padding: var(--space-2) var(--space-3); box-sizing: border-box; pointer-events: none;
+.po-tipBody { display: flex; flex-direction: column; gap: 2px; max-width: 17rem; }
+.po-tipAct { display: flex; margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border-standard); }
+.po-tip { position: absolute; z-index: 3; top: 50%; transform: translateY(-50%); width: 17rem; padding: var(--space-2) var(--space-3); box-sizing: border-box; pointer-events: none;
   background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
 .po-note { margin-left: calc(9rem + var(--space-2)); }
 .po-legend { display: flex; flex-wrap: wrap; gap: var(--space-3); }
@@ -3478,15 +3727,22 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-dot { display: inline-block; width: 7px; height: 7px; margin-right: 4px; vertical-align: 1px; box-sizing: border-box; }
 .po-dot[data-mark="failed"] { background: var(--text-danger); border-radius: 50%; }
 .po-dot[data-mark="stopped"] { background: var(--text-subtle); }
+.po-dot[data-mark="waiting"] { background: var(--text-warning); border-radius: 1px; transform: rotate(45deg) scale(.85); }
 .po-dot[data-mark="idle"] { border: 1.5px solid var(--text-subtle); border-radius: 50%; }
 .po-dot[data-mark="live"] { width: 12px; border-radius: 2px; background: #4f8cff repeating-linear-gradient(135deg, rgba(255, 255, 255, .45) 0 2px, transparent 2px 4px); }
 .po-threads { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); border-radius: var(--radius-container, 12px); background: var(--surface-inset); }
-.po-thread { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 4.5rem; align-items: center; gap: var(--space-2); }
+.po-thread { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-1) var(--space-2); box-sizing: border-box; border: 0; border-radius: var(--radius-row, 8px); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.po-thread:hover { background: var(--affordance-subtle-hover); }
+.po-thread:active { background: var(--affordance-subtle-pressed); }
+.po-thread:hover .po-threadTitle, .po-threadNav:hover .po-threadTitle { text-decoration: underline; }
+.po-thread:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.po-threadEnd { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-subtle); }
+.po-threadEnd .po-tot { min-width: 4.5rem; color: var(--text-primary); }
 .po-sw { width: 10px; height: 10px; border-radius: 3px; }
 .po-day[data-small] .po-srow { grid-template-columns: 5.5rem minmax(0, 1fr) 3.6rem; }
 .po-day[data-small] .po-ov, .po-day[data-small] .po-hours, .po-day[data-small] .po-note { margin-left: calc(5.5rem + var(--space-2)); margin-right: calc(3.6rem + var(--space-2)); }
 .po-day[data-small] .po-ranges { margin-left: 0; }
-.po-day[data-small] .po-thread { grid-template-columns: 10px minmax(0, 1fr) 3.6rem; }
+.po-day[data-small] .po-threadEnd .po-tot { min-width: 3.6rem; }
 .po-day[data-small] .po-threadCh { display: none; }
 
 /* Motion */
