@@ -3458,7 +3458,7 @@ const CSS = `
 :root[data-color-mode="dark"] .po-room { --po-fa: #2f3247; --po-fb: #2a2d40; --po-run: #262839; --po-runEdge: #3b3e57; --po-plank: #3a3346; --po-plankB: #352f40; }
 .po-wall { grid-column: 1 / -1; line-height: 0; }
 .po-floor { display: flex; flex-direction: column; padding: var(--space-3) var(--space-6, 24px) 0; background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px; }
-.po-row { display: grid; grid-template-columns: repeat(var(--po-n), var(--po-dw, max-content)); justify-content: center; align-items: end; gap: var(--space-4) var(--po-gap, var(--space-6, 24px)); }
+.po-row { display: grid; grid-template-columns: repeat(var(--po-n), minmax(var(--po-dw, 0px), max-content)); justify-content: center; align-items: end; gap: var(--space-4) var(--po-gap, var(--space-6, 24px)); }
 .po-room[data-small] .po-row { justify-content: space-between; }
 .po-room[data-small] .po-row:has(> .po-desk:only-child) { justify-content: start; }
 .po-aisle { flex: 1 1 0; min-height: var(--po-aisle, 88px); margin: var(--space-2) calc(-1 * var(--space-6, 24px)) var(--space-3); background: var(--po-run); border-block: 2px dashed var(--po-runEdge); opacity: .7; }
