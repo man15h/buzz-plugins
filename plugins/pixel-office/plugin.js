@@ -937,7 +937,7 @@ export function apply(ctx) {
       { className: "po-desk", "data-pubkey": person.pubkey, "data-chip": pane && more > 0 && !extra ? "" : undefined, "data-visit": beside ? visitSide : undefined, "data-picked": picked ? "" : undefined, "data-queue": line_.length ? "" : undefined },
       h(
         "span",
-        { className: "po-nameRow", "data-mark": entry.mark, style: { marginLeft: `${3 * scale}px`, width: `${(seat - 4) * scale}px` } },
+        { className: "po-nameRow", "data-mark": entry.mark, style: { marginLeft: `${3 * scale}px`, width: `${(seat - 6) * scale}px` } },
         entry.live && turn && entry.mark !== "waiting" ? h(Bubble, { key: turn.id, turn, step: trail?.latest, line, now, small, reduced }) : h("span", { className: "po-cap text-caption text-subtle", "data-mark": entry.mark }, entry.caption),
       ),
       h(
@@ -945,7 +945,7 @@ export function apply(ctx) {
         { className: "po-stationWrap", "data-lit": entry.state === "working" || entry.state === "on" ? "" : undefined, "data-state": entry.state, style: { "--s": scale, "--sw": seat - 8, "--po-own": look.shirt } },
         h(
           "button",
-          { type: "button", className: "po-plate", title: manager ? `${person.name}, manager` : person.name, onClick: (event) => onCard(person.pubkey, event.currentTarget), "aria-haspopup": "dialog", style: { left: `${small ? -4 : 0}px`, maxWidth: `${(seat / 2 - 11) * scale + (small ? 4 : 0)}px` } },
+          { type: "button", className: "po-plate", title: manager ? `${person.name}, manager` : person.name, onClick: (event) => onCard(person.pubkey, event.currentTarget), "aria-haspopup": "dialog", style: { left: `${scale}px`, maxWidth: `${(seat / 2 - 10) * scale}px` } },
           h("span", { className: "po-own", style: { background: look.shirt }, "aria-hidden": true }),
           h("span", { className: "po-name" }, person.name),
           manager && h("span", { className: "po-mtag", role: "img", "aria-label": "Manager" }, pic("star", small ? 9 : 11)),
@@ -3838,11 +3838,11 @@ function deskArt({ state, dark, look, pronoun, pose, extra = 0, helpers = 0, bar
   return svgArt(`desk:${state}:${dark}:${look.seed}:${pronoun}:${pose}:${extra}:${helpers}:${bare ? "bare" : ""}:${seat}:${split}:${fill}`, width, DESK_H, () => {
     const A = ART[dark ? "dark" : "light"];
     const colours = palette(look, dark);
-    // The main monitor runs the seat's width at today's height.
+    // The main monitor stands in the middle of the desk top, two in from each end.
     const mx = 3;
     const mw = seat - 6;
     const g = mx + (mw - 42) / 2;
-    let out = rect(mx, 0, mw, 23, A.mon) + rect(mx + 0.5, 0.5, mw - 1, 0.5, A.monHi) + rect(mx + 0.5, 22, mw - 1, 0.5, A.monHi) + rect(mx + mw, 1, 2, 22, A.monSide) + rect(mx + mw / 2 - 4, 23, 8, 2, A.monSide);
+    let out = rect(mx, 0, mw, 23, A.mon) + rect(mx + 0.5, 0.5, mw - 1, 0.5, A.monHi) + rect(mx + 0.5, 22, mw - 1, 0.5, A.monHi) + rect(mx + mw / 2 - 4, 23, 8, 2, A.monSide);
     // Split: two panes of 10, a 1 px bezel between; the other turn below.
     out += split ? rect(mx + 1, 1, mw - 2, 10, SCREENS[state] ?? A.screenOff) + rect(mx + 1, 12, mw - 2, 10, SCREENS[split]) : rect(mx + 1, 1, mw - 2, 21, SCREENS[state] ?? A.screenOff);
     if (state === "failed")
@@ -3890,7 +3890,8 @@ function deskArt({ state, dark, look, pronoun, pose, extra = 0, helpers = 0, bar
     if (seat >= 76 && look.prop !== "mug") {
       const x = seat - 11, on = roomLight.night > 0.25;
       out += rect(x + 2, 28, 5, 1, "#2c2f39") + rect(x + 4, 25, 0.5, 3, "#4d5262") + rect(x + 1.5, 23.5, 6, 2, on ? "#ffe3a3" : "#7d8494") + rect(x + 1.5, 23.5, 6, 0.5, on ? "#ffc46e" : "#a2a9b8");
-      if (on) for (const [inset, alpha] of [[0, 0.16], [4, 0.2], [8, 0.24]]) out += rect(x - 8 + inset, top + 0.5, 19 - inset * 1.4, 3, "#ffc46e", ` opacity="${alpha * Math.min(1, roomLight.night * 1.4)}"`);
+      // A round pool of light, which ends with the desk top.
+      if (on) for (const [inset, y, high, alpha] of [[0, 1.5, 1, 0.16], [2, 1, 2, 0.16], [5, 0.5, 3, 0.2], [8, 0.5, 3, 0.2]]) out += rect(x - 8 + inset, top + y, Math.min(25 - 2 * inset, desk + 3 - (x - 8 + inset)), high, "#ffc46e", ` opacity="${alpha * Math.min(1, roomLight.night * 1.4)}"`);
     }
     if (look.prop === "mug") {
       const x = seat - 9;
@@ -4972,8 +4973,8 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 /* The bar: thread and time. */
 .po-room .po-nameRow > .po-blink.po-bubble, .po-room .po-nameRow > .po-cap, .po-room .po-nameRow > .po-cap[data-mark] { font-size: 11.5px; color: var(--po-tagInk); }
 
-/* The name plate, on the desk's front edge. */
-.po-room .po-plate { position: absolute; z-index: 2; top: calc(24px * var(--s)); display: flex; align-items: center; gap: 4px; box-sizing: border-box; height: 17px; padding: 0 4px 0 0; overflow: hidden; border: 0; color: #fff; font: inherit; line-height: 17px; cursor: pointer; background: #1d2030; box-shadow: 0 2px 0 rgba(12, 10, 14, .45); }
+/* The name plate, from the desk top's left end to the keyboard. */
+.po-room .po-plate { position: absolute; z-index: 2; top: calc(24px * var(--s)); display: flex; align-items: center; gap: 4px; box-sizing: border-box; height: 17px; padding: 0 4px 0 0; overflow: hidden; border: 0; border-radius: 0; color: #fff; font: inherit; line-height: 17px; cursor: pointer; background: #1d2030; box-shadow: 0 2px 0 rgba(12, 10, 14, .45); }
 .po-room .po-plate > .po-name, .po-desk:has(.po-station:hover) .po-plate > .po-name { flex: 0 1 auto; min-width: 0; max-width: none; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; box-shadow: none; font-size: 11px; font-weight: 600; line-height: 17px; color: #fff !important; text-shadow: none !important; }
 .po-room .po-plate > .po-mtag { flex: none; display: block; padding: 0; line-height: 0; background: none; box-shadow: none; color: #ffc857 !important; }
 .po-room .po-plate:hover { background: #35405a; }
