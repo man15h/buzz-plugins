@@ -53,12 +53,6 @@ const SLIM_LOBBY_PX = 168;
 const CORNER3_PX = 224;
 // A room this wide may draw at 4x.
 const WIDE_PX = 1800;
-// The aisles between desk rows, at most and at least.
-// A storey: at least this much wall over the desks, and the slab under it.
-const WALL_MIN = 56;
-const SLAB_PX = 12;
-// The open floor: the wall and its baseboard, 32 art px; a desk's tag; the gap over the next row's tag.
-const WALL_ART = 32;
 const TAG_PX = 18;
 // The next row's bar starts here on the desk in front: under every head, over the chair and drawers.
 const OVERLAP = 37;
@@ -74,8 +68,6 @@ const OVER_TALL = 40;
 const FOOT = 26;
 // One band of lobby furniture, in art px.
 const BAND = 44;
-const AISLE_MAX = 32;
-const AISLE_MIN = 32;
 // A desk's seat, in art pixels: the main monitor is six narrower.
 const SEAT_MIN = 64;
 const DONE_MS = 2000;
@@ -358,13 +350,14 @@ export function apply(ctx) {
         h(
           "div",
           { className: "po-hright" },
-          people.length > 0 &&
+          session && book && people.length > 0 &&
             h(
               "span",
               { className: "po-infoWrap", onKeyDown: (event) => event.key === "Escape" && setInfo(false), onBlur: (event) => !event.currentTarget.contains(event.relatedTarget) && setInfo(false) },
               h(IconButton, { label: "About this page", className: "buzz-button po-info", "data-open": info ? "" : undefined, "aria-expanded": info, onClick: () => setInfo(!info) }, icon("info-circle", 18)),
               info && h("p", { className: "po-infoPop text-body-sm po-m0", role: "note" }, "Live from this device while Buzz is open.", h("br"), "Click a desk to see its turns. Click a person for their card."),
             ),
+          session && book && people.length > 0 &&
             h(IconButton, { label: "Office settings", className: "buzz-button po-gear", "data-open": gear ? "" : undefined, "aria-expanded": gear, onClick: () => setGear(!gear) }, icon("settings", 18)),
           h(
             "div",
@@ -627,9 +620,8 @@ export function apply(ctx) {
     const today = startOfDay(now);
     const room = React.useRef(null);
     const roomWidth = useWidth(room);
-    // The page's height, and how tall the aisles are: they give way down to
-    // AISLE_MIN before the page scrolls.
-    const [view, setView] = React.useState({ height: 0, aisle: AISLE_MAX });
+    // The page's height.
+    const [viewHeight, setViewHeight] = React.useState(0);
     const [picks, setPicks] = React.useState(() => new Map());
     const [card, setCard] = React.useState();
     const [panelWidth, setPanelWidth] = usePanelWidth();
@@ -678,9 +670,8 @@ export function apply(ctx) {
     // `wide`: the lobby is known to stand below, so the desks may use the whole width.
     const layout = (scale, xmax, wide = false) => {
       const extra = Math.min(xmax, most);
-      const chip = false; // +N sits on the second monitor's corner
       // A small room draws DESK_W seats; a wider one grows them from SEAT_MIN.
-      let deskPx = (deskWidth(extra, SEAT_MIN) + (chip ? 12 : 0)) * scale;
+      let deskPx = deskWidth(extra, SEAT_MIN) * scale;
       const gap = small ? 12 : 24;
       const pad = small ? 24 : 48;
       const lobbyPx = (LOBBY_PX * scale) / 3;
@@ -692,15 +683,15 @@ export function apply(ctx) {
       const corner = slim && scale >= 4 && rowsOf(roomWidth - CORNER3_PX) >= rowsOf(roomWidth - SLIM_LOBBY_PX) ? CORNER3_PX : SLIM_LOBBY_PX;
       const floorWidth = small || wide ? roomWidth : roomWidth - (slim ? corner : lobbyPx);
       const perRow = rowsOf(floorWidth);
-      const column = (floorWidth - pad - (perRow - 1) * gap) / perRow / scale - MONITOR_W * extra - (chip ? 12 : 0);
+      const column = (floorWidth - pad - (perRow - 1) * gap) / perRow / scale - MONITOR_W * extra;
       const seat = !(column > 0) ? DESK_W : Math.max(SEAT_MIN, Math.min(SEAT_MAX, 2 * Math.floor(column / 2)));
-      deskPx = (deskWidth(extra, seat) + (chip ? 12 : 0)) * scale;
+      deskPx = deskWidth(extra, seat) * scale;
       const rowCount = Math.ceil(people.length / perRow);
       // Wall, the floor's top padding, and per row its bubble, desk, name
       // tag, caption and the aisle under it at its least.
       const tall = OVER * scale + rowCount * rowPitch(scale) + (DESK_H - OVERLAP) * scale + FLOOR_PAD;
       // What the rows leave: a lobby under them when one band fits, up to three bands.
-      const left = view.height - 2 - tall;
+      const left = viewHeight - 2 - tall;
       // The view takes some of the height the furniture leaves.
       const free = Math.floor((left - (left >= BAND * scale ? (BAND + 10) : 34) * scale) / scale);
       const over = left >= 3 * BAND * scale ? OVER_TALL : OVER + (small ? 0 : Math.max(0, Math.min(14, free)));
@@ -718,7 +709,7 @@ export function apply(ctx) {
     };
     const room3 = (shape) => shape.perRow >= shape.want;
     const at3 = layout(small ? 2 : 3, small ? 0 : 1);
-    const at4 = !small && view.height > 0 ? layout(4, 1) : undefined;
+    const at4 = !small && viewHeight > 0 ? layout(4, 1) : undefined;
     // Below WIDE_PX, 4x needs two desks a row and the rows' height.
     const tall4 = at4 && (roomWidth >= WIDE_PX ? room3(at4) : at4.perRow >= 2 && at4.perRow >= Math.min(2, at4.want));
     const chipOnly = !small && !room3(at3) && most > 0 ? layout(3, 0) : undefined;
@@ -726,28 +717,21 @@ export function apply(ctx) {
     const open3 = !small && most > 0 && !room3(at3) ? layout(3, 1, true) : undefined;
     // The page also holds the line under the room.
     const shape =
-      open3 && room3(open3) && open3.below && !(tall4 && at4.tall + 2 <= view.height) ? open3 :
-      tall4 && at4.tall + 2 <= view.height ? at4 : small || room3(at3) ? at3 : chipOnly && room3(chipOnly) ? chipOnly : layout(2, 1);
+      open3 && room3(open3) && open3.below && !(tall4 && at4.tall + 2 <= viewHeight) ? open3 :
+      tall4 && at4.tall + 2 <= viewHeight ? at4 : small || room3(at3) ? at3 : chipOnly && room3(chipOnly) ? chipOnly : layout(2, 1);
     const { scale, perRow, slim, xmax } = shape;
     // Trees stand where the lanes leave the view open.
     const wide36 = Math.ceil((roomWidth || 900) / scale) * 2;
     const spots = shape.lanes.map(({ x, w }) => Math.round(((x + w / 2) / scale) * 2)).slice(0, 6);
     const view36 = React.useMemo(() => ({ w: wide36, tall: Math.ceil(shape.glass / scale) * 2, over: shape.over * 2, rain: skyOf(dark, now) === "rain", hour: hourOf(now), near: spots }), [wide36, shape.glass, shape.over, scale, skyOf(dark, now), hourOf(now), spots.join()]);
-    const scene = useSettled(view36, roomWidth > 0 && view.height > 0);
+    const scene = useSettled(view36, roomWidth > 0 && viewHeight > 0);
     const signWidth = Math.ceil(roomWidth / scale) || 300, signHeight = Math.ceil(shape.glass / scale), signs = shape.below ? "" : "lobby";
     const rows = [];
     for (let index = 0; index < people.length; index += perRow) rows.push(people.slice(index, index + perRow));
     const kind = small ? "pair" : slim && !shape.below ? "sofa" : "full";
-    // Fit the room to the page: when it scrolls, take the overflow out of the
-    // aisles, down to AISLE_MIN. On a taller page they grow to fill it anyway.
     React.useLayoutEffect(() => {
       const scroller = room.current?.closest(".po-scroll");
-      if (!scroller) return;
-      const height = scroller.clientHeight;
-      const slack = scroller.clientHeight - scroller.scrollHeight;
-      const count = Math.max(1, rows.length);
-      const aisle = Math.round(Math.min(AISLE_MAX, Math.max(AISLE_MIN, view.aisle + slack / count)));
-      if (height !== view.height || aisle !== view.aisle) setView({ height, aisle });
+      if (scroller) setViewHeight(scroller.clientHeight);
     });
 
     // The side panel lies over the floor's right side and the lobby. When it
@@ -824,7 +808,7 @@ export function apply(ctx) {
     const cardPerson = card && plan.byKey.get(card.pubkey);
     return h(
       "div",
-      { className: "po-body", style: view.height && !small ? { "--po-view": `${view.height}px` } : undefined },
+      { className: "po-body", style: viewHeight && !small ? { "--po-view": `${viewHeight}px` } : undefined },
       h(
         "div",
         { className: "po-main" },
@@ -840,7 +824,7 @@ export function apply(ctx) {
             "aria-label": "Office",
             "data-sky": skyOf(dark, now),
             "data-night": roomLight.night > 0.25 ? "" : undefined,
-            style: small ? { "--glass": `${shape.glass}px` } : { "--glass": `${shape.glass}px`, "--ls": `${scale}px`, "--night": roomLight.night.toFixed(2), "--po-lobby": `${slim ? shape.corner : shape.lobbyPx}px`, "--po-aisle": `${view.aisle}px` },
+            style: small ? { "--glass": `${shape.glass}px`, "--night": roomLight.night.toFixed(2) } : { "--glass": `${shape.glass}px`, "--night": roomLight.night.toFixed(2), "--ls": `${scale}px`, "--po-lobby": `${slim ? shape.corner : shape.lobbyPx}px` },
           },
           scene && h(Ground, { room, view: scene, live: view36, scale, reduced }),
           h(
@@ -1359,7 +1343,6 @@ export function apply(ctx) {
           { key: call.call || `${call.at}:${index}`, className: "po-sline", "data-cur": current ? (call.status || "running") : undefined },
           !small && pic(STEP_ICONS[call.kind] ?? "dots", 10),
           h("span", { className: "po-ell" }, monitorText(call, current ? (split ? 40 : small ? 52 : 84) : 0), current && ended(call)),
-          false && h("span", { className: "po-cursor" }),
         );
       }),
     );
@@ -2692,24 +2675,16 @@ function lobbyFit(count, seats, high, scale, kind) {
   return { ...least, stand: rows * (slim ? 2 : 3) };
 }
 
-// The aisles and walkway of a drawn room, in room pixels.
+// The lanes and walkway of a drawn room, in room pixels.
 function roomGeometry(roomElement, box, small) {
   const floor = roomElement.querySelector(".po-floor")?.getBoundingClientRect();
-  const aisles = roomElement.querySelectorAll(".po-aisle");
-  const lastRect = aisles[aisles.length - 1]?.getBoundingClientRect();
-  const lastAisle = lastRect ? lastRect.bottom - box.top - 6 : (floor?.bottom ?? box.bottom) - box.top - 6;
+  const lastAisle = (floor?.bottom ?? box.bottom) - box.top - 6;
   const left = (floor?.left ?? box.left) - box.left;
   const right = (floor?.right ?? box.right) - box.left;
   const desks = [...(roomElement.querySelector(".po-row")?.children ?? [])].map((desk) => desk.getBoundingClientRect());
   const lanes = [left + 12, ...desks.slice(1).map((desk, index) => (desks[index].right + desk.left) / 2 - box.left), right - 12];
   return { small, lanes, lastAisle, walkway: small ? left + WALKWAY_PX / 2 : right - 16, lobbyDoor: right - 4 };
 }
-
-const aisleBelow = (row, box) => {
-  const aisle = row?.nextElementSibling;
-  // Feet on the floor strip, just over the slab.
-  return aisle?.classList.contains("po-aisle") ? aisle.getBoundingClientRect().top - box.top - 4 : undefined;
-};
 
 // Where a figure stands: its feet, the aisle it steps into, and for the
 // lobby the door it comes in by.
@@ -2719,7 +2694,7 @@ function measureAnchor(element, box, geometry, scale) {
   const kind = element.dataset.anchor;
   if (kind === "seat") {
     const point = { x: rect.left - box.left + ((Number(element.dataset.seat) || DESK_W) / 2) * scale, y: rect.top - box.top + 46 * scale };
-    return { point, aisle: aisleBelow(element.closest(".po-row"), box) ?? point.y };
+    return { point, aisle: point.y };
   }
   const point = { x: rect.left - box.left + rect.width / 2, y: rect.bottom - box.top };
   if (kind === "lobby")
@@ -2728,7 +2703,7 @@ function measureAnchor(element, box, geometry, scale) {
       aisle: geometry.lastAisle,
       door: geometry.small || element.closest(".po-room")?.hasAttribute("data-below") ? { x: point.x, y: geometry.lastAisle } : { x: geometry.lobbyDoor, y: geometry.lastAisle },
     };
-  return { point, aisle: aisleBelow(element.closest(".po-row"), box) ?? point.y };
+  return { point, aisle: point.y };
 }
 
 // Down to the aisle, along it, up or down the walkway to the other aisle,
@@ -3810,80 +3785,6 @@ function plant(x, y, A) {
   );
 }
 
-function windowArt(x, y, A, dark) {
-  let out = rect(x, y, 34, 18, A.frame) + rect(x + 2, y + 2, 30, 14, A.sky) + rect(x + 2, y + 2, 30, 5, A.sky2);
-  if (dark) {
-    for (const [sx, sy] of [[6, 5], [14, 9], [25, 4], [28, 11], [10, 12]]) out += rect(x + sx, y + sy, 1, 1, "#e9e6ff");
-    out += rect(x + 22, y + 6, 3, 3, "#f3ecc2");
-  } else out += rect(x + 6, y + 8, 8, 2, "#ffffff") + rect(x + 8, y + 7, 4, 1, "#ffffff") + rect(x + 20, y + 11, 7, 2, "#f4fbff");
-  return out + rect(x + 16, y + 2, 2, 14, A.frame) + rect(x - 1, y + 18, 36, 2, A.base);
-}
-
-// The back wall: windows (day or night with the colour mode) and a clock
-// that reads local time.
-function wallArt(dark, width, now) {
-  const at = new Date(now);
-  const minute = at.getMinutes();
-  const hour = (at.getHours() % 12) + minute / 60;
-  return svgArt(`wall:${dark}:${width}:${at.getHours()}:${minute}`, width, 18, () => {
-    const A = ART[dark ? "dark" : "light"];
-    const count = Math.max(1, Math.floor(width / 90));
-    let out = rect(0, 0, width, 18, A.wall) + rect(0, 12, width, 6, A.wall2) + rect(0, 12, width, 1, shade(A.wall2, 1.12)) + rect(0, 17, width, 1, A.base);
-    for (let x = 6; x < width; x += 12) out += rect(x, 13, 1, 4, shade(A.wall2, 0.9));
-    for (let index = 0; index < count; index++) {
-      const x = Math.round(((index + 0.5) * width) / count) - 17;
-      out += windowArt(x, -4, A, dark);
-      // Curtains.
-      out += rect(x - 3, 0, 5, 13, A.rug) + rect(x - 1, 0, 1, 13, shade(A.rug, 0.8)) + rect(x + 32, 0, 5, 13, A.rug) + rect(x + 34, 0, 1, 13, shade(A.rug, 0.8));
-    }
-    // Between the windows: a shelf of books, and a board with notes.
-    if (width > 200) {
-      let x = 83;
-      out += rect(x, 10, 34, 1, A.frame) + rect(x, 11, 34, 1, A.base);
-      for (const [w, tall, fill] of [[3, 7, "#d9534f"], [2, 6, "#f2c14e"], [3, 8, "#3f7fb5"], [2, 7, "#58b04f"], [3, 6, "#8b5cf6"]]) { out += rect(x + 2, 10 - tall, w, tall, shade(fill, dark ? 0.75 : 1)); x += w; }
-      out += rect(x + 5, 6, 4, 4, A.pot) + rect(x + 4, 3, 6, 3, A.leaf) + rect(x + 12, 4, 6, 6, A.face) + rect(x + 13, 5, 4, 4, "#f2994a");
-      out += rect(181, 1, 36, 10, A.frame) + rect(182, 2, 34, 8, dark ? "#cfc8b8" : "#fffdf5");
-      for (const [nx, ny, fill] of [[184, 3, "#ffd95e"], [190, 3, "#ff9bb0"], [190, 7, "#8fd3ff"], [197, 3, "#a7e08a"], [204, 5, "#ffd95e"], [210, 3, "#8fd3ff"]]) out += rect(nx, ny, 4, 3, shade(fill, dark ? 0.85 : 1));
-    }
-    out += rect(width - 18, 2, 14, 14, A.frame) + rect(width - 17, 3, 12, 12, A.face);
-    for (const [tx, ty] of [[width - 11, 4], [width - 6, 9], [width - 11, 13], [width - 16, 9]]) out += rect(tx, ty, 1, 1, "#9a8f80");
-    const hand = (turns, length, fill) => {
-      const angle = turns * 2 * Math.PI;
-      let pixels = "";
-      for (let step = 1; step <= length; step++)
-        pixels += rect(width - 11 + Math.round(Math.sin(angle) * step), 9 - Math.round(Math.cos(angle) * step), 1, 1, fill);
-      return pixels;
-    };
-    return out + hand(hour / 12, 3, "#333333") + hand(minute / 60, 5, "#c0392b") + rect(width - 11, 9, 1, 1, "#333333");
-  }, ' preserveAspectRatio="none"');
-}
-
-// The lobby's reception: a tall plant, the counter with its name plate,
-// monitor, bell and mug, and (in a full lobby) the coffee counter.
-function receptionArt(dark, coffee) {
-  const width = coffee ? 104 : 64;
-  return svgArt(`reception:${dark}:${coffee}:${prefersReducedMotion()}`, width, 28, () => {
-    const A = ART[dark ? "dark" : "light"];
-    const counter = coffee ? 60 : 48;
-    let out = plant(2, 6, A);
-    out += rect(14, 27, counter + 2, 1, "#000000", ' opacity=".28"') + rect(14, 11, counter, 5, A.deskTop) + rect(14, 11, counter, 1, A.deskHi) + rect(14, 16, counter, 11, A.desk) + rect(14, 16, counter, 1, A.deskSide) + rect(14 + counter - 2, 12, 2, 15, A.deskSide);
-    for (let x = 17; x < 14 + counter - 5; x += 4) out += rect(x, 18, 1, 8, A.desk2);
-    const plate = 14 + counter / 2 - 8;
-    out += rect(plate, 18, 16, 4, shade(A.deskTop, 1.1)) + rect(plate + 2, 19, 12, 2, A.desk);
-    out += rect(20, 4, 12, 8, A.mon) + rect(21, 5, 10, 6, A.screenOff) + rect(25, 12, 2, 1, A.mon);
-    out += rect(14 + counter - 14, 10, 4, 2, "#d8b24a") + rect(14 + counter - 13, 9, 2, 1, "#d8b24a");
-    out += rect(14 + counter - 7, 9, 3, 3, "#d9663f");
-    if (coffee) {
-      out += rect(80, 8, 22, 18, A.counter) + rect(80, 8, 22, 2, A.counter2);
-      out += rect(84, 2, 7, 6, "#2b2b30") + rect(86, 4, 3, 1, "#e05a47") + rect(93, 5, 2, 3, "#f4f4f4") + rect(96, 5, 2, 3, "#f4f4f4");
-      if (!prefersReducedMotion())
-        for (const [sx, sy, delay] of [[85, 0, 0], [87, 0, 0.7]])
-          out += `<rect x="${sx}" y="${sy}" width="1" height="1" fill="#ffffff" opacity="0"><animate attributeName="opacity" values="0;.6;0" dur="2s" begin="${delay}s" repeatCount="indefinite"/></rect>`;
-    }
-    return out;
-  });
-}
-
 // Lobby seating, in three sizes: full (sofa, two armchairs, coffee table,
 // two plants), pair (sofa, armchair, plant) and sofa (sofa, plant). Pieces
 // are dropped, never shrunk, so the art keeps the agents' scale.
@@ -4372,26 +4273,8 @@ function sceneFor(options) {
   if (!parkCache.has(key)) { if (parkCache.size > 3) parkCache.clear(); parkCache.set(key, parkScene(options)); }
   return parkCache.get(key);
 }
-const sideArt = (dark, kind) =>
-  svgArt(`side:${dark}:${kind}`, 11, 46, () => {
-    const A = ART[dark ? "dark" : "light"];
-    if (kind === "cooler")
-      return rect(1, 45, 10, 1, "#000000", ' opacity=".28"') + rect(2, 12, 7, 12, "#8fd3ff") + rect(3, 13, 2, 9, "#d8f1ff") + rect(3, 11, 5, 1, "#bfe7fb") + rect(1, 24, 9, 21, dark ? "#8f97ad" : "#eef1f6") + rect(9, 24, 1, 21, dark ? "#6d7590" : "#c6cede") + rect(3, 28, 2, 2, "#3f7fb5") + rect(6, 28, 2, 2, "#d9534f") + rect(2, 33, 6, 1, "#8c96ad");
-    if (kind === "files") {
-      let out = rect(0, 45, 11, 1, "#000000", ' opacity=".28"') + rect(0, 18, 11, 27, dark ? "#5a6178" : "#a9b2c6") + rect(0, 18, 11, 1, dark ? "#6d7590" : "#c6cede") + rect(10, 18, 1, 27, dark ? "#474d63" : "#8c96ad");
-      for (const y of [19, 26, 33, 40]) out += rect(1, y + 5, 9, 1, dark ? "#474d63" : "#8c96ad") + rect(4, y + 2, 3, 1, "#2a2e3c");
-      return out + rect(2, 14, 5, 4, A.pot) + rect(1, 9, 7, 5, A.leaf) + rect(3, 7, 4, 3, A.leaf2);
-    }
-    if (kind === "plant")
-      return rect(2, 38, 7, 7, A.pot) + rect(1, 37, 9, 2, shade(A.pot, 1.15)) + rect(7, 39, 2, 6, shade(A.pot, 0.75)) +
-        rect(5, 20, 1, 17, A.leaf2) + rect(2, 22, 3, 7, A.leaf) + rect(6, 18, 3, 8, A.leaf) + rect(1, 28, 4, 6, A.leaf2) + rect(6, 27, 4, 7, A.leaf) + rect(4, 15, 3, 8, shade(A.leaf, 1.15)) + rect(0, 25, 2, 4, A.leaf) + rect(9, 23, 2, 5, A.leaf2);
-    return rect(5, 12, 1, 31, A.monHi) + rect(2, 43, 7, 2, A.mon) + rect(3, 4, 5, 2, A.lamp) + rect(2, 6, 7, 3, A.lamp) + rect(1, 9, 9, 3, shade(A.lamp, 0.92)) + rect(3, 12, 5, 1, "#fff3cf");
-  });
-
-// Clouds, leaves and signs move a little; still with reduced motion.
-const moving = (art, how) => (prefersReducedMotion() ? art : `<g>${art}${how}</g>`);
 // Letters for the lit signs, 4 x 5.
-const LETTERS = { B: "###.#..####.#..####.", U: "#..##..##..##..#.##.", Z: "####..#..#..#...####", O: ".##.#..##..##..#.##.", F: "#####...###.#...#...", I: "###..#...#...#..###.", C: ".####...#...#....###", E: "#####...###.#...####", S: ".####....##....####.", H: "#..##..######..##..#", P: "###.#..####.#...#...", L: "#...#...#...#...####", Y: "#..##..#.###...####." };
+const LETTERS = { B: "###.#..####.#..####.", U: "#..##..##..##..#.##.", Z: "####..#..#..#...####", O: ".##.#..##..##..#.##.", L: "#...#...#...#...####", Y: "#..##..#.###...####." };
 function sign(text, x, y, lit, dark) {
   const w = text.length * 5 + 5;
   let out = rect(x - 3, y - 3, w + 6, 15, lit, ' opacity=".12"') + rect(x - 1, y - 1, w + 2, 11, lit, ' opacity=".22"') + rect(x, y, w, 9, "#1a1d2e");
@@ -4404,37 +4287,6 @@ function letters(text, x, y, lit) {
   [...text].forEach((letter, index) => { for (let k = 0; k < 20; k++) if (LETTERS[letter][k] === "#") glyphs += rect(x + 3 + index * 5 + (k % 4), y + 2 + Math.floor(k / 4), 1, 1, lit); });
   return glyphs;
 }
-// A window, 26 x 21: day, dusk hills or a city, by the colour mode.
-function roomWindow(x, y, A, dark, view) {
-  let out = rect(x - 1, y - 1, 28, 23, A.base) + rect(x, y, 26, 21, A.frame) + rect(x + 2, y + 2, 22, 17, A.sky) + rect(x + 2, y + 2, 22, 6, A.sky2);
-  const far = dark ? "#1a2350" : "#9fc6d8", near = dark ? "#111838" : "#6f9fbd", hill = dark ? "#16382f" : "#7cc06a", hill2 = dark ? "#102a25" : "#57a052";
-  if (dark) for (const [sx, sy] of [[5, 4], [9, 7], [15, 3], [20, 6], [12, 5]]) out += rect(x + sx, y + sy, 1, 1, "#f3ecff");
-  else out += moving(rect(x + 5, y + 5, 7, 2, "#ffffff") + rect(x + 7, y + 4, 3, 1, "#ffffff") + rect(x + 14, y + 7, 6, 1, "#ffffff"), '<animateTransform attributeName="transform" type="translate" values="-3 0;-2 0;-1 0;0 0;1 0;2 0;1 0;0 0;-1 0;-2 0" calcMode="discrete" dur="40s" repeatCount="indefinite"/>');
-  if (view === "city") {
-    for (const [bx, tall] of [[2, 7], [6, 10], [11, 6], [15, 11], [20, 8]]) out += rect(x + bx, y + 19 - tall, 4, tall, bx % 4 ? far : near);
-    for (const [wx, wy] of [[7, 11], [7, 14], [16, 10], [18, 13], [21, 13], [3, 15], [12, 15]]) out += rect(x + wx, y + wy, 1, 1, dark ? "#ffd76a" : near);
-  } else out += rect(x + 2, y + 15, 22, 4, hill) + rect(x + 4, y + 13, 8, 2, hill) + rect(x + 14, y + 14, 9, 5, hill2) + "";
-  out += dark ? rect(x + 18, y + 4, 3, 3, "#fff3c4") : rect(x + 19, y + 3, 3, 3, "#ffe27a");
-  return out + rect(x + 12, y + 2, 2, 17, A.frame) + rect(x + 2, y + 10, 22, 1, A.frame) + rect(x - 2, y + 21, 30, 2, A.deskTop) + rect(x - 2, y + 22, 30, 1, A.desk2);
-}
-const hanging = (x, A) => {
-  const leaves = hangingLeaves(x, A);
-  return rect(x + 3, 0, 1, 5, A.base) + moving(leaves, '<animateTransform attributeName="transform" type="translate" values="0 0;1 0;0 0;-1 0" calcMode="discrete" dur="6s" repeatCount="indefinite"/>') + rect(x + 1, 5, 5, 4, A.pot) + rect(x, 5, 7, 1, shade(A.pot, 1.2));
-};
-const hangingLeaves = (x, A) =>
-  rect(x - 1, 8, 2, 7, A.leaf) + rect(x + 2, 9, 2, 10, A.leaf2) + rect(x + 5, 8, 2, 8, A.leaf) + rect(x - 2, 12, 1, 4, A.leaf2) + rect(x + 7, 12, 1, 5, A.leaf2) + rect(x, 3, 3, 3, A.leaf) + rect(x + 4, 3, 3, 3, A.leaf);
-const framed = (x, y, w, tall, fill, mark, A) => rect(x, y, w, tall, A.frame) + rect(x + 1, y + 1, w - 2, tall - 2, fill) + rect(x + 2, y + tall - 4, w - 4, 1, mark) + rect(x + 2, y + tall - 6, Math.max(1, w - 6), 1, mark);
-function shelf(x, y, w, A, dark) {
-  let out = rect(x, y, w, 2, A.deskTop) + rect(x, y + 2, w, 1, A.desk2) + rect(x + 2, y + 3, 1, 2, A.base) + rect(x + w - 3, y + 3, 1, 2, A.base);
-  let bx = x + 1;
-  for (const [bw, tall, fill] of [[2, 7, "#d9534f"], [2, 6, "#f2c14e"], [3, 8, "#3f7fb5"], [2, 7, "#58b04f"], [2, 5, "#e8e2d0"], [3, 7, "#8b5cf6"]]) if (bx + bw < x + w - 8) { out += rect(bx, y - tall, bw, tall, shade(fill, dark ? 0.75 : 1)) + rect(bx, y - tall + 1, bw, 1, "#ffffff", ' opacity=".25"'); bx += bw; }
-  return out + rect(x + w - 6, y - 3, 4, 3, A.pot) + rect(x + w - 7, y - 6, 6, 3, A.leaf);
-}
-function board(x, y, A, dark) {
-  let out = rect(x, y, 34, 17, A.frame) + rect(x + 1, y + 1, 32, 15, dark ? "#cfc8b8" : "#fffdf5") + rect(x + 11, y + 1, 1, 15, "#cfc6b4") + rect(x + 22, y + 1, 1, 15, "#cfc6b4");
-  for (const [nx, ny, fill] of [[3, 3, "#ffd95e"], [3, 8, "#ff9bb0"], [14, 3, "#8fd3ff"], [14, 8, "#ffd95e"], [14, 12, "#a7e08a"], [25, 3, "#a7e08a"]]) out += rect(x + nx, y + ny, 6, 3, shade(fill, dark ? 0.85 : 1));
-  return out;
-}
 function wallClock(x, y, A, now) {
   const at = new Date(now);
   let out = rect(x + 1, y, 9, 11, A.frame) + rect(x, y + 1, 11, 9, A.frame) + rect(x + 1, y + 1, 9, 9, A.face);
@@ -4443,28 +4295,6 @@ function wallClock(x, y, A, now) {
   hand(at.getMinutes() / 60, 4, "#c0392b");
   return out + rect(x + 5, y + 5, 1, 1, "#333333");
 }
-// One room's wall over the desks, 28 high. Each column gets its own pieces; three mixes take turns.
-function storeyArt(dark, index, width, columns, now) {
-  const mix = index % 3;
-  const at = new Date(now);
-  return svgArt(`storey:${dark}:${index}:${width}:${columns}:${mix === 0 ? at.getHours() * 60 + at.getMinutes() : ""}`, width, 28, () => {
-    const A = ART[dark ? "dark" : "light"];
-    const c = (column) => Math.round(((column + 0.5) * width) / columns);
-    const MIX = [
-      [(x) => roomWindow(x - 29, 3, A, dark, "city") + framed(x + 5, 6, 10, 12, A.face, "#e0567a", A) + framed(x + 18, 4, 8, 9, "#8fd3ff", "#ffffff", A), (x) => (index < 3 ? sign("BUZZ", x - 13, 7, "#6fe3ff", dark) : sign("COFFEE", x - 18, 7, "#ff9bb0", dark)) + hanging(x - 30, A) + wallClock(x + 21, 6, A, now), (x) => roomWindow(x - 8, 3, A, dark, "hills") + shelf(x - 38, 15, 26, A, dark) + framed(x + 23, 6, 9, 11, "#ffd95e", "#a35a00", A)],
-      [(x) => board(x - 31, 4, A, dark) + hanging(x + 12, A) + framed(x + 23, 7, 9, 11, A.face, "#3f7fb5", A), (x) => roomWindow(x - 32, 3, A, dark, "hills") + roomWindow(x + 2, 3, A, dark, "hills"), (x) => sign("SHIP IT".replace(" IT", ""), x - 30, 8, "#ffb45e", dark) + shelf(x + 2, 16, 28, A, dark)],
-      [(x) => shelf(x - 32, 15, 28, A, dark) + roomWindow(x + 3, 3, A, dark, "city"), (x) => hanging(x - 30, A) + board(x - 17, 4, A, dark) + hanging(x + 24, A), (x) => roomWindow(x - 30, 3, A, dark, "city") + framed(x + 6, 5, 11, 13, "#a7e08a", "#35823a", A) + framed(x + 20, 8, 8, 9, A.face, "#8b5cf6", A)],
-    ];
-    let out = "";
-    for (let column = 0; column < columns; column++) out += MIX[(mix + Math.floor(column / 3)) % 3][column % 3](c(column));
-    return out;
-  });
-}
-const lobbyWallArt = (dark, index) =>
-  svgArt(`lwall:${dark}:${index % 3}`, 54, 28, () => {
-    const A = ART[dark ? "dark" : "light"];
-    return [() => sign("LOBBY", 12, 8, "#ffcf5e", dark), () => roomWindow(3, 3, A, dark, "hills") + framed(35, 5, 11, 13, "#ffb3a0", "#8a3b2a", A), () => shelf(3, 15, 26, A, dark) + hanging(38, A)][index % 3]();
-  });
 // Lobby furniture: [width, height] in art px, all standing on the same floor.
 const LOUNGE = { couch: [52, 18], desk: [50, 28], coffee: [50, 34], tall: [18, 46], files: [18, 46], cooler: [18, 46], cafe: [40, 28], pong: [72, 32], books: [34, 40], arcade: [18, 38], lamp: [18, 46] };
 const bandArt = (band, wide, small) =>
@@ -4594,33 +4424,18 @@ const CSS = `
 .po-icon { flex: none; }
 .po-art { display: block; image-rendering: pixelated; user-select: none; }
 .po-who:focus-visible, .po-turn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.po-body { display: flex; align-items: flex-start; gap: var(--space-4); min-height: 0; flex: 1 0 auto; }
+.po-main { display: flex; flex-direction: column; gap: var(--space-3); flex: 1; min-width: 0; align-self: stretch; }
 
-.po-body { display: flex; align-items: flex-start; gap: var(--space-4); min-height: 0; }
-.po-main { display: flex; flex-direction: column; gap: var(--space-3); flex: 1; min-width: 0; }
-.po-foot { display: flex; align-items: center; gap: var(--space-1); }
-
-/* The room: wall, desk rows with aisles between, and the lobby */
-.po-body { flex: 1 0 auto; }
 /* The side panel is placed in the body; a sheet is placed in the page. */
 .po-body:has(> .po-pwrap) { position: relative; }
-.po-main { align-self: stretch; }
-.po-room { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) var(--po-lobby, 24rem); grid-template-rows: auto 1fr; border: 1px solid var(--border-standard); border-radius: var(--radius-card); overflow: hidden;
-  --po-fa: #d8c7a8; --po-fb: #cfbc9a; --po-run: #c4ae88; --po-runEdge: #b29a72; --po-plank: #c9a77a; --po-plankB: #bf9d70; }
-:root[data-color-mode="dark"] .po-room { --po-fa: #2f3247; --po-fb: #2a2d40; --po-run: #262839; --po-runEdge: #3b3e57; --po-plank: #3a3346; --po-plankB: #352f40; }
-.po-wall { grid-column: 1 / -1; line-height: 0; }
-.po-floor { display: flex; flex-direction: column; padding: var(--space-3) var(--space-6, 24px) 0; background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px; }
+.po-room { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) var(--po-lobby, 24rem); border: 1px solid var(--border-standard); border-radius: var(--radius-card); overflow: hidden; --pp: 2px; --px-edge: #3d3654; --px-fill: var(--surface-elevated); --px-shade: rgba(40, 30, 60, .24); --px-hot: var(--link); --po-fa: #d9a066; --po-fb: #cf9459; --po-seam: #b57c45; --po-run: #a86d3d; --po-runEdge: #8d5730; --po-plank: #9db8a0; --po-plankB: #8dab92; --po-glow: 126, 205, 255; --po-warm: 255, 214, 130; --po-ga: .3; --po-wa: .42; --po-ink: #2e1d10; --po-inkHalo: rgba(255, 236, 205, .75); --po-slab: #5d3a22; --po-slabHi: #8a5a36; }
+.po-wall { grid-column: 1 / -1; line-height: 0; height: 8px; display: flex; align-items: flex-start; box-sizing: border-box; position: absolute; z-index: 0; top: 0; left: 0; right: 0; border-bottom: 0; background: none; overflow: hidden; }
 .po-row { display: grid; grid-template-columns: repeat(var(--po-n), minmax(var(--po-dw, 0px), max-content)); justify-content: center; align-items: end; gap: var(--space-4) var(--po-gap, var(--space-6, 24px)); }
-.po-room[data-small] .po-row { justify-content: space-between; }
-.po-room[data-small] .po-row:has(> .po-desk:only-child) { justify-content: start; }
-.po-aisle { flex: 0 0 auto; height: var(--po-aisle, 88px); margin: var(--space-2) calc(-1 * var(--space-6, 24px)) var(--space-3); background: var(--po-run); border-block: 2px dashed var(--po-runEdge); opacity: .7; }
-.po-aisle[data-last] { flex: 1 0 auto; height: auto; min-height: var(--po-aisle, 88px); margin-bottom: 0; border-bottom: 0; }
-.po-desk { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; }
-.po-desk[data-queue] { margin-bottom: 116px; }
+.po-room[data-small] .po-row { justify-content: space-between; gap: var(--space-3) var(--space-2); }
+.po-desk { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; --po-vtag: 4.5rem; position: relative; }
 .po-desk[data-picked] .po-station { outline: 2px solid var(--border-focus); outline-offset: 4px; border-radius: 6px; }
-.po-bslot { display: flex; align-items: flex-end; justify-content: center; width: 100%; min-height: 66px; }
-.po-room[data-small] .po-bslot { min-height: 30px; }
-.po-bubble { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; max-width: 15rem; box-sizing: border-box; padding: var(--space-1) var(--space-2); text-align: left;
-  background: var(--surface-elevated); color: var(--text-primary); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
+.po-bubble { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; max-width: 15rem; box-sizing: border-box; padding: var(--space-1) var(--space-2); text-align: left; background: var(--surface-elevated); color: var(--text-primary); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
 .po-bubble::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 10px; height: 10px; background: var(--surface-elevated); border-right: 1px solid var(--border-standard); border-bottom: 1px solid var(--border-standard); transform: translateX(-50%) rotate(45deg); }
 .po-bline { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .po-bstep { display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--text-secondary); }
@@ -4645,16 +4460,11 @@ const CSS = `
 .po-stride { position: absolute; left: 0; top: 0; animation: po-stride 20s steps(1) infinite; }
 .po-pacer:not([data-still]) > .po-stand { animation: po-stand 20s steps(1) infinite; }
 .po-frames[data-blink] > .po-frameB { animation: po-blink var(--po-blink, 5s) steps(1) infinite; }
-.po-screen { position: absolute; left: calc(4px * var(--s)); top: calc(1px * var(--s)); width: calc(var(--sw, 64) * 1px * var(--s)); height: calc(21px * var(--s)); box-sizing: border-box;
-  display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; padding: 3px 5px; overflow: hidden;
-  font: 500 9.5px/1.25 var(--font-mono, ui-monospace, monospace); color: #7fb7d9; text-align: left;
-  background: linear-gradient(transparent 0 50%, rgba(95, 210, 255, .05) 50%) 0 0 / 100% 3px; }
+.po-screen { position: absolute; left: calc(4px * var(--s)); top: calc(1px * var(--s)); width: calc(var(--sw, 64) * 1px * var(--s)); height: calc(21px * var(--s)); box-sizing: border-box; display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; padding: 3px 5px; overflow: hidden; font: 500 9.5px/1.25 var(--font-mono, ui-monospace, monospace); text-align: left; background: linear-gradient(transparent 0 50%, rgba(95, 210, 255, .07) 50%) 0 0 / 100% 3px, radial-gradient(120% 140% at 50% 40%, #1d5078, #0e2740 75%); color: #9fd6f5; }
 .po-sline { display: flex; align-items: center; gap: 4px; min-width: 0; opacity: .7; }
 .po-sline[data-cur] { opacity: 1; color: #d6f3ff; animation: po-in 120ms ease-out; }
 .po-cursor { flex: none; width: 5px; height: 9px; margin-left: 1px; background: #5fd2ff; animation: po-cursor 1s steps(1) infinite; }
-.po-screen[data-small] { flex-direction: row; align-items: flex-end; justify-content: center; gap: 3px; padding: 2px 3px; }
-.po-xscreen { position: absolute; top: calc(10px * var(--s)); width: calc(16px * var(--s)); height: calc(12px * var(--s)); box-sizing: border-box; display: flex; align-items: flex-end; gap: 2px; padding: 2px 3px; overflow: hidden;
-  border: 0; border-radius: 2px; background: #10202e; color: #7fb7d9; font: 500 8.5px/1.2 var(--font-mono, ui-monospace, monospace); line-height: 1.2; cursor: pointer; }
+.po-xscreen { position: absolute; top: calc(10px * var(--s)); width: calc(16px * var(--s)); height: calc(12px * var(--s)); box-sizing: border-box; display: flex; align-items: flex-end; gap: 2px; padding: 2px 3px; overflow: hidden; border: 0; border-radius: 2px; background: #10202e; color: #7fb7d9; font: 500 8.5px/1.2 var(--font-mono, ui-monospace, monospace); line-height: 1.2; cursor: pointer; }
 .po-xscreen:hover { box-shadow: 0 0 0 var(--pp, 2px) var(--px-hot, var(--border-focus)); }
 .po-xscreen > span:not(.po-cursor) { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .po-xscreen .po-cursor { height: 7px; width: 4px; }
@@ -4679,16 +4489,15 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-tagMark[data-mark="failed"] { color: var(--text-danger); font-weight: 700; }
 .po-tagMark[data-mark="stopped"] { color: var(--text-subtle); }
 
-/* Visits and the line at a manager's desk */
 /* A visitor stands inside the width of the desk it visits, at its outer end,
    and its bubble and tag grow from there toward the desk: nothing reaches a
    neighbour's tag, caption or screen. The tail stays over the figure. */
-.po-visitor { position: absolute; z-index: 2; left: 0; bottom: -44px; max-width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); line-height: normal; }
-.po-visitor[data-side="right"] { left: auto; right: 0; align-items: flex-end; }
-.po-visitor > .po-person { align-items: inherit; }
+.po-visitor { position: absolute; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); line-height: normal; }
+.po-visitor[data-side="right"] { align-items: flex-end; left: auto; right: calc(-13px * var(--s)); }
+.po-visitor > .po-person { align-items: inherit; position: relative; }
 .po-visitor .po-tag { max-width: var(--po-vtag); }
+
 /* The host's name and caption make room on the visitor's side. */
-.po-desk { --po-vtag: 4.5rem; }
 .po-desk[data-visit] > :is(.po-nameRow, .po-cap) { max-width: calc(100% - var(--po-vtag) - 4px); }
 .po-desk[data-visit="left"] > :is(.po-nameRow, .po-cap) { margin-left: calc(var(--po-vtag) + 4px); }
 .po-desk[data-visit="right"] > :is(.po-nameRow, .po-cap) { margin-right: calc(var(--po-vtag) + 4px); }
@@ -4697,27 +4506,18 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-say { flex-direction: row; align-items: center; gap: var(--space-1); width: 150px; max-width: 100%; }
 .po-say > span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .po-say[data-check] { width: auto; justify-content: center; min-width: 22px; }
-.po-queue { position: absolute; z-index: 2; left: 0; top: calc(100% + 44px); display: flex; align-items: flex-end; gap: var(--space-2); line-height: normal; }
 .po-qspot .po-tag { gap: 3px; }
-.po-qn { display: inline-grid; place-items: center; min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box; border-radius: 999px; background: #3a63d8; color: #fff; font-size: 10px; font-weight: 700; }
-.po-qnote { width: 13rem; flex: none; align-self: center; }
-.po-qnote b { display: inline-flex; align-items: center; gap: 4px; }
-.po-qnote::after { left: -6px; top: 50%; bottom: auto; transform: translateY(-50%) rotate(135deg); }
-.po-queue[data-small] .po-qnote { display: none; }
 
 /* The lobby */
-.po-lobby { grid-row: 2; grid-column: 2; position: relative; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4); border-left: 4px solid var(--po-runEdge);
-  background: repeating-linear-gradient(0deg, var(--po-plank) 0 15px, var(--po-plankB) 15px 16px); }
+.po-lobby { grid-row: 2; grid-column: 2; position: relative; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4); background: linear-gradient(rgba(10, 30, 20, .28), transparent 18px), repeating-conic-gradient(var(--po-plank) 0 25%, var(--po-plankB) 0 50%) 0 0 / 48px 48px; border-left: 6px solid var(--po-runEdge); box-shadow: inset 6px 0 0 rgba(0, 0, 0, .12); }
 .po-llabel { align-self: flex-start; padding: 0 var(--space-2); background: var(--surface-elevated); border-radius: var(--radius-chip, 4px); }
 .po-lart { position: relative; display: flex; justify-content: center; line-height: 0; }
 .po-lart[data-end] { margin-top: auto; }
-.po-lpair { align-items: flex-end; justify-content: flex-start; gap: var(--space-4); }
 .po-seats { position: relative; display: inline-block; line-height: 0; }
 .po-sitter { position: absolute; transform: translateX(-50%); }
 .po-sitter > .po-tag { position: absolute; top: 100%; margin-top: 2px; }
 .po-spots { display: grid; grid-template-columns: repeat(3, 1fr); justify-items: center; align-items: end; gap: var(--space-3) var(--space-2); margin-top: auto; }
 .po-lobby[data-slim] .po-spots { grid-template-columns: repeat(2, 1fr); }
-.po-lobby[data-slim] .po-tag { max-width: 5rem; }
 
 /* Walking, and the click card */
 .po-walker { position: absolute; left: 0; top: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; line-height: 0; }
@@ -4731,19 +4531,14 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-grab { align-self: center; width: 36px; height: 4px; border-radius: 2px; background: var(--border-standard); }
 
 /* Small: one column, the lobby under the floor */
-.po-room[data-small] { grid-template-columns: minmax(0, 1fr); }
-.po-room[data-small] .po-floor { padding: var(--space-2) var(--space-2) 0 ${WALKWAY_PX}px; }
-.po-room[data-small] .po-row { gap: var(--space-3) var(--space-2); }
-.po-room[data-small] .po-aisle { min-height: 58px; margin-inline: calc(-1 * var(--space-2)) calc(-1 * var(--space-2)); margin-left: -${WALKWAY_PX}px; }
-.po-room[data-small] .po-lobby { grid-row: 3; grid-column: 1; border-left: 0; border-top: 4px solid var(--po-runEdge); }
+.po-room[data-small] .po-lobby { border-left: 0; border-top: 0; }
 .po-room[data-small] .po-spots { margin-top: 0; }
-.po-room[data-small] .po-visitor { bottom: -36px; }
 .po-room[data-small] .po-say { width: 104px; }
-.po-room[data-small] .po-desk[data-queue] { margin-bottom: 84px; }
 
 /* Office settings */
 .po-hright { display: flex; align-items: center; gap: var(--space-2); }
 .po-gear[data-open] { background: var(--surface-control-selected); }
+
 /* A disabled ghost button stays clear, as an enabled one does (Day's arrows). */
 .po-page .buzz-button[data-icon-variant="ghost"][data-disabled] { background: transparent; }
 .po-settings { position: absolute; z-index: 6; top: 64px; right: 0; display: flex; flex-direction: column; gap: var(--space-4); width: 30rem; max-width: calc(100% - 16px); padding: var(--space-4); box-sizing: border-box; }
@@ -4752,23 +4547,21 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-settings[data-small] .po-setrow { grid-template-columns: minmax(0, 1fr); }
 .po-setl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .po-select { position: relative; min-width: 0; }
-.po-selectBtn { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; min-height: 36px; padding: 4px 32px 4px 8px; box-sizing: border-box; position: relative; text-align: left;
-  border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); background: var(--surface-control, var(--surface-elevated)); color: inherit; font: inherit; cursor: pointer; }
+.po-selectBtn { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; min-height: 36px; padding: 4px 32px 4px 8px; box-sizing: border-box; position: relative; text-align: left; border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); background: var(--surface-control, var(--surface-elevated)); color: inherit; font: inherit; cursor: pointer; }
 .po-select[data-open] .po-selectBtn { border-color: var(--border-focus); }
 .po-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 2px; overflow: hidden; white-space: nowrap; border-radius: 999px; background: var(--surface-inset); }
 .po-av { display: grid; place-items: center; flex: none; width: 20px; height: 20px; overflow: hidden; border-radius: 50%; background: var(--surface-elevated); line-height: 0; }
 .po-caret { position: absolute; right: 8px; top: 50%; display: flex; transform: translateY(-50%); color: var(--text-subtle); }
 .po-select[data-open] .po-caret { transform: translateY(-50%) rotate(180deg); }
-.po-menu { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + 4px); max-height: 15rem; margin: 0; padding: 4px; overflow: auto; list-style: none;
-  background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
+.po-menu { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + 4px); max-height: 15rem; margin: 0; padding: 4px; overflow: auto; list-style: none; background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
 .po-menu li { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: 0 var(--space-2); border-radius: 6px; cursor: pointer; }
 .po-menu li:hover { background: var(--interaction-row-hover, var(--surface-inset)); }
 .po-check { display: grid; place-items: center; flex: none; width: 16px; height: 16px; box-sizing: border-box; border: 1.5px solid var(--border-standard); border-radius: 4px; color: var(--text-primary); }
 .po-menu li[aria-selected="true"] .po-check { border-color: var(--border-focus); }
 
 /* The activity panel: beside the room, or a sheet over the page */
-.po-panel { position: sticky; top: 0; flex: none; display: flex; flex-direction: column; gap: var(--space-3); width: 24rem; max-height: 100%; padding: var(--space-4); box-sizing: border-box; overflow: auto;
-  background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-container, 12px); box-shadow: var(--shadow-popover); }
+.po-panel { position: sticky; top: 0; flex: none; display: flex; flex-direction: column; gap: var(--space-3); width: 24rem; max-height: 100%; padding: var(--space-4); box-sizing: border-box; overflow: auto; background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-container, 12px); box-shadow: var(--shadow-popover); }
+
 /* The panel runs the room's height; the card and its grip stick under the
    header while the floor scrolls, at most one page tall. */
 .po-pwrap { flex: none; display: flex; align-items: flex-start; }
@@ -4823,8 +4616,7 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-tabwrap[data-left] .po-tstrip { mask-image: linear-gradient(90deg, transparent 0 24px, #000 48px); }
 .po-tabwrap[data-right] .po-tstrip { mask-image: linear-gradient(270deg, transparent 0 24px, #000 48px); }
 .po-tabwrap[data-left][data-right] .po-tstrip { mask-image: linear-gradient(90deg, transparent 0 24px, #000 48px calc(100% - 48px), transparent calc(100% - 24px)); }
-.po-tab { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 14rem; min-height: 36px; padding: 0 var(--space-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.po-tab { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 14rem; min-height: 36px; padding: 0 var(--space-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; }
 .po-tab:hover { color: var(--text-primary); }
 .po-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--border-focus); font-weight: 600; }
 .po-tdot { flex: none; display: inline-block; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--text-subtle); }
@@ -4839,8 +4631,7 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-tmore[aria-label="More turns"] { right: 4px; }
 .po-tabwrap[data-host] { display: block; border-bottom: 0; }
 .po-tpanel { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-.po-pdesk { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-3); border-radius: var(--radius-lg, 10px); background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px;
-  --po-fa: #d8c7a8; --po-fb: #cfbc9a; }
+.po-pdesk { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-3); border-radius: var(--radius-lg, 10px); background: repeating-conic-gradient(var(--po-fa) 0 25%, var(--po-fb) 0 50%) 0 0 / 32px 32px; --po-fa: #d8c7a8; --po-fb: #cfbc9a; }
 :root[data-color-mode="dark"] .po-pdesk { --po-fa: #2f3247; --po-fb: #2a2d40; }
 .po-pdesk .po-station { cursor: default; }
 
@@ -4865,8 +4656,7 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-who:hover, .po-srow[data-picked] .po-who { background: var(--interaction-row-hover); }
 .po-who .po-art { flex: none; }
 .po-wt { display: flex; flex-direction: column; min-width: 0; }
-.po-strip { position: relative; height: 24px; border-radius: 6px; background: var(--surface-inset);
-  background-image: linear-gradient(90deg, var(--border-standard) 1px, transparent 1px); background-size: 25% 100%; }
+.po-strip { position: relative; height: 24px; border-radius: 6px; background: var(--surface-inset); background-image: linear-gradient(90deg, var(--border-standard) 1px, transparent 1px); background-size: 25% 100%; }
 .po-srow[data-picked] .po-strip { outline: 2px solid var(--border-focus); }
 .po-strip[data-lanes] { height: 34px; }
 .po-turn { position: absolute; top: 3px; bottom: 3px; min-width: 4px; padding: 0; border: 0; border-radius: 3px; font: inherit; cursor: pointer; }
@@ -4886,8 +4676,7 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-tot { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .po-tipBody { display: flex; flex-direction: column; gap: 2px; max-width: 17rem; }
 .po-tipAct { display: flex; margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border-standard); }
-.po-tip { position: absolute; z-index: 3; top: 50%; transform: translateY(-50%); width: 17rem; padding: var(--space-2) var(--space-3); box-sizing: border-box; pointer-events: none;
-  background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
+.po-tip { position: absolute; z-index: 3; top: 50%; transform: translateY(-50%); width: 17rem; padding: var(--space-2) var(--space-3); box-sizing: border-box; pointer-events: none; background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
 .po-note { margin-left: calc(9rem + var(--space-2)); }
 .po-legend { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .po-legend span { display: inline-flex; align-items: center; gap: var(--space-1); }
@@ -4912,8 +4701,6 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-threadEnd { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-subtle); }
 .po-threadEnd .po-tot { min-width: 4.5rem; color: var(--text-primary); }
 .po-sw { width: 10px; height: 10px; border-radius: 3px; }
-.po-day[data-small] .po-srow { grid-template-columns: 5.5rem minmax(0, 1fr) 3.6rem; }
-.po-day[data-small] .po-ov, .po-day[data-small] .po-hours, .po-day[data-small] .po-note { margin-left: calc(5.5rem + var(--space-2)); margin-right: calc(3.6rem + var(--space-2)); }
 .po-day[data-small] .po-ranges { margin-left: 0; }
 .po-day[data-small] .po-threadEnd .po-tot { min-width: 3.6rem; }
 .po-day[data-small] .po-threadCh { display: none; }
@@ -4939,59 +4726,54 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
   .po-page *, .po-page *::before, .po-page *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; }
   .po-page [data-fade] { animation-duration: 150ms !important; }
 }
+
 /* Linked bubbles: the work and speech bubbles open their thread */
 .po-blink { font-family: inherit; cursor: pointer; }
+
 /* The chevron sits on the bubble's right edge, outside the text. */
-.po-bgo { position: absolute; top: 50%; right: -9px; display: grid; place-items: center; width: 18px; height: 18px; transform: translateY(-50%); border-radius: 999px;
-  background: var(--surface-elevated); border: 1px solid var(--border-standard); color: var(--text-secondary); }
-.po-blink:hover{ border-color: var(--link); background: var(--surface-hover, var(--surface-elevated)); }
-.po-blink:hover::after{ border-color: var(--link); background: var(--surface-hover, var(--surface-elevated)); }
-.po-blink:hover .po-bgo{ border-color: var(--link); color: var(--link); }
+.po-bgo { position: absolute; top: 50%; right: -9px; display: grid; place-items: center; width: 18px; height: 18px; transform: translateY(-50%); border-radius: 999px; background: var(--surface-elevated); border: 1px solid var(--border-standard); color: var(--text-secondary); }
+.po-blink:hover, .po-blink:hover::after { border-color: var(--link); background: var(--surface-hover, var(--surface-elevated)); }
+.po-blink:hover .po-bgo { border-color: var(--link); color: var(--link); }
 .po-blink:hover .po-bline, .po-say.po-blink:hover > span { text-decoration: underline; text-underline-offset: 2px; }
 .po-cap[data-mark="crew"] { color: var(--text-secondary); }
-.po-blink:focus-visible{ outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.po-blink:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 
 /* The floor's chrome in pixels. One art pixel is --pp: 2 px at 2x,
    3 px at 3x and 4x. A frame is four hard edges with the corner pixel left
    out, and a hard shade one pixel under; no radius, no blur. */
-.po-room { --pp: 2px; --px-edge: #3d3654; --px-fill: var(--surface-elevated); --px-shade: rgba(40, 30, 60, .24); --px-hot: var(--link); }
 .po-room[data-px3] { --pp: 3px; }
-:root[data-color-mode="dark"] .po-room { --px-edge: #9d97c4; --px-shade: rgba(0, 0, 0, .5); }
-.po-room :is(.po-bubble, .po-name, .po-mtag, .po-tag, .po-xmore, .po-llabel, .po-bgo, .po-cap) {
-  --px-e: var(--px-edge);
-  border: 0 !important; border-radius: 0 !important; background: var(--px-fill);
-  box-shadow: 0 calc(-1 * var(--pp)) 0 0 var(--px-e), 0 var(--pp) 0 0 var(--px-e), calc(-1 * var(--pp)) 0 0 0 var(--px-e), var(--pp) 0 0 0 var(--px-e), 0 calc(2 * var(--pp)) 0 0 var(--px-shade);
-}
+:root[data-color-mode="dark"] .po-room { --px-edge: #9d97c4; --px-shade: rgba(0, 0, 0, .5); --po-fa: #4a3440; --po-fb: #432e3b; --po-seam: #35232f; --po-run: #33222e; --po-runEdge: #5a3f4a; --po-plank: #2b4350; --po-plankB: #263c49; --po-ga: .34; --po-wa: .4; --po-ink: #fff3df; --po-inkHalo: rgba(20, 10, 18, .8); --po-slab: #120d18; --po-slabHi: #3b2c40; --po-wa1: #3b3f66; --po-wa2: #363a5e; --po-wbase: #1f1a2c; --st: #3d4557; --st2: #394152; --seam: #2f3645; --po-sun: rgba(255, 200, 130, .1); --po-warm: 255, 205, 120; }
+.po-room :is(.po-bubble, .po-name, .po-mtag, .po-tag, .po-xmore, .po-llabel, .po-bgo, .po-cap) { --px-e: var(--px-edge); border: 0 !important; border-radius: 0 !important; background: var(--px-fill); box-shadow: 0 calc(-1 * var(--pp)) 0 0 var(--px-e), 0 var(--pp) 0 0 var(--px-e), calc(-1 * var(--pp)) 0 0 0 var(--px-e), var(--pp) 0 0 0 var(--px-e), 0 calc(2 * var(--pp)) 0 0 var(--px-shade); }
+
 /* Captions are quieter: a plate in the floor's own colour, a soft edge. */
-.po-room .po-cap { --px-e: color-mix(in srgb, var(--px-edge) 35%, transparent); background: color-mix(in srgb, var(--px-fill) 82%, transparent); padding: 0 4px; box-shadow: 0 calc(-1 * var(--pp)) 0 0 var(--px-e), 0 var(--pp) 0 0 var(--px-e), calc(-1 * var(--pp)) 0 0 0 var(--px-e), var(--pp) 0 0 0 var(--px-e); }
+.po-room .po-cap { --px-e: color-mix(in srgb, var(--px-edge) 35%, transparent); background: color-mix(in srgb, var(--px-fill) 82%, transparent); box-shadow: 0 calc(-1 * var(--pp)) 0 0 var(--px-e), 0 var(--pp) 0 0 var(--px-e), calc(-1 * var(--pp)) 0 0 0 var(--px-e), var(--pp) 0 0 0 var(--px-e); white-space: normal; text-wrap: balance; display: -webkit-box; -webkit-box-orient: vertical; text-align: center; line-height: 16px; padding: 0; -webkit-line-clamp: 1; font-weight: 500; }
 .po-room .po-nameRow { gap: calc(3 * var(--pp)); }
 .po-room .po-cap:empty { display: none; }
+
 /* The tail: a stepped triangle, edge and fill as two masks. */
-.po-room .po-bubble::after, .po-room .po-bubble::before {
-  content: ""; position: absolute; left: calc(50% - var(--po-shift, 0px)) !important; right: auto !important; bottom: calc(-3 * var(--pp)); width: calc(5 * var(--pp)); height: calc(3 * var(--pp));
-  border: 0 !important; transform: translateX(-50%) !important; -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='0' y='0' width='1' height='1'/><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='4' y='0' width='1' height='1'/><rect x='1' y='1' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/><rect x='3' y='1' width='1' height='1'/><rect x='2' y='2' width='1' height='1'/></svg>") 0 0 / 100% 100% no-repeat; mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='0' y='0' width='1' height='1'/><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='4' y='0' width='1' height='1'/><rect x='1' y='1' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/><rect x='3' y='1' width='1' height='1'/><rect x='2' y='2' width='1' height='1'/></svg>") 0 0 / 100% 100% no-repeat; background: var(--px-e);
-}
+.po-room .po-bubble::after, .po-room .po-bubble::before { content: ""; position: absolute; left: calc(50% - var(--po-shift, 0px)) !important; right: auto !important; bottom: calc(-3 * var(--pp)); width: calc(5 * var(--pp)); height: calc(3 * var(--pp)); border: 0 !important; transform: translateX(-50%) !important; -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='0' y='0' width='1' height='1'/><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='4' y='0' width='1' height='1'/><rect x='1' y='1' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/><rect x='3' y='1' width='1' height='1'/><rect x='2' y='2' width='1' height='1'/></svg>") 0 0 / 100% 100% no-repeat; mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='0' y='0' width='1' height='1'/><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='4' y='0' width='1' height='1'/><rect x='1' y='1' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/><rect x='3' y='1' width='1' height='1'/><rect x='2' y='2' width='1' height='1'/></svg>") 0 0 / 100% 100% no-repeat; background: var(--px-e); display: none !important; }
 .po-room .po-bubble::before { z-index: 1; -webkit-mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/></svg>"); mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/></svg>"); background: var(--px-fill); }
 .po-room .po-bubble[data-small]::after, .po-room .po-bubble[data-small]::before { width: calc(3 * var(--pp)); height: calc(2 * var(--pp)); bottom: calc(-2 * var(--pp)); }
-.po-room .po-qnote::after, .po-room .po-qnote::before { display: none; }
+
 /* The chevron of a linked bubble: a framed square on the right edge. */
 .po-room .po-bgo { width: calc(6 * var(--pp)); height: calc(6 * var(--pp)); right: calc(-3 * var(--pp)); color: var(--text-secondary); }
 .po-room .po-picon { flex: none; }
 .po-room .po-desk[data-picked] .po-station { border-radius: 0; }
+
 /* Hover: the edge and the chevron go link blue, the fill takes a tint. */
-.po-room :is(.po-blink, button.po-name, .po-tag):hover,
-.po-room .po-person:hover > .po-tag { --px-e: var(--px-hot); background: color-mix(in srgb, var(--px-hot) 9%, var(--px-fill)); }
+.po-room :is(.po-blink, button.po-name, .po-tag):hover, .po-room .po-person:hover > .po-tag { --px-e: var(--px-hot); background: color-mix(in srgb, var(--px-hot) 9%, var(--px-fill)); }
 .po-room .po-blink:hover .po-bgo { --px-e: var(--px-hot); color: var(--px-hot); }
 .po-room .po-blink:hover::before { background: color-mix(in srgb, var(--px-hot) 9%, var(--px-fill)); }
+
 /* Pressed: it sinks one pixel onto its shade. */
 .po-room :is(.po-blink, button.po-name):active { transform: translateY(var(--pp)); box-shadow: 0 calc(-1 * var(--pp)) 0 0 var(--px-e), 0 var(--pp) 0 0 var(--px-e), calc(-1 * var(--pp)) 0 0 0 var(--px-e), var(--pp) 0 0 0 var(--px-e); }
+
 /* Keyboard focus: Buzz's focus colour, square, outside the frame. */
 .po-room :is(.po-blink, button.po-name):focus-visible { outline: 2px solid var(--border-focus); outline-offset: calc(var(--pp) + 2px); border-radius: 0; }
 
 /* A caption wraps to a second line before it cuts; the
    linked bubble keeps room for its chevron; the speech bubble shows the
    chevron at rest too. */
-.po-room .po-cap { white-space: normal; text-wrap: balance; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-align: center; }
 .po-room .po-blink:has(> .po-bgo) { padding-right: calc(var(--space-2) + 4 * var(--pp)); }
 .po-room .po-say > .po-bgo { display: grid; }
 
@@ -5004,23 +4786,25 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-day[data-small] .po-wt { flex-direction: row; align-items: baseline; gap: var(--space-2); }
 .po-day[data-small] .po-wt > :first-child { flex: none; }
 .po-day[data-small] .po-ov, .po-day[data-small] .po-hours, .po-day[data-small] .po-note { margin-left: 0; margin-right: 0; }
+
 /* The name column holds the longest status ("Failed at 07:44 PM"). */
 .po-day:not([data-small]) .po-srow { grid-template-columns: 10.5rem minmax(0, 1fr) 4.5rem; }
-.po-day:not([data-small]) :is(.po-ov, .po-hours) { margin-left: calc(10.5rem + var(--space-2)); }
-.po-day:not([data-small]) .po-note { margin-left: calc(10.5rem + var(--space-2)); }
+.po-day:not([data-small]) :is(.po-ov, .po-hours), .po-day:not([data-small]) .po-note { margin-left: calc(10.5rem + var(--space-2)); }
+
 /* Settings: The popover's right edge is the gear's; the chosen
    managers sit in the field; a chip's x is a thin outline. */
-.po-multi { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 36px; padding: 3px 32px 3px 4px; box-sizing: border-box;
-  border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); background: var(--surface-control, var(--surface-elevated)); }
+.po-multi { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 36px; padding: 3px 32px 3px 4px; box-sizing: border-box; border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); background: var(--surface-control, var(--surface-elevated)); }
 .po-multi .po-selectBtn { flex: 1 0 4rem; width: auto; min-height: 28px; padding: 0 4px; border: 0; background: none; position: static; }
 .po-multi .po-selectBtn .po-caret { right: 8px; }
 .po-multi[data-open] { border-color: var(--border-focus); }
 .po-chipX { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-subtle); cursor: pointer; }
 .po-chipX .po-icon { stroke-width: 1.75; }
 .po-chipX:hover { background: var(--affordance-subtle-hover, var(--interaction-row-hover)); color: var(--text-primary); }
+
 /* The click card is a popover by the person, inside the room. */
 .po-acard:not([data-sheet])::before { content: ""; position: absolute; left: var(--po-ax, 50%); top: -6px; width: 10px; height: 10px; background: inherit; border-left: 1px solid var(--border-standard); border-top: 1px solid var(--border-standard); transform: translateX(-50%) rotate(45deg); }
 .po-acard[data-side="above"]::before { top: auto; bottom: -6px; transform: translateX(-50%) rotate(225deg); }
+
 /* Desks and lobby people answer the pointer, in pixels. Hover lifts a
    lit floor tile under the seat and the name tag takes its hover; pressed
    sinks one art pixel. */
@@ -5035,25 +4819,25 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 
 /* Three a row: the main screen follows the seat; the panel lies over the
    floor's right side and the lobby instead of pushing them. */
-.po-floor { transition: transform 200ms ease-out; }
+.po-floor { transition: transform 200ms ease-out; position: relative; isolation: isolate; grid-row: 1; grid-column: 1; }
 .po-body > .po-pwrap { position: absolute; z-index: 8; top: 0; right: 0; bottom: 0; max-width: 40%; min-width: 20rem; pointer-events: none; }
 .po-body > .po-pwrap > * { pointer-events: auto; }
 
 /* A linked bubble's chevron room goes on top of today's width, not out of
    the step. With no small monitors the chip sits on the main monitor. */
-.po-room .po-bslot > .po-blink:has(> .po-bgo) { width: calc(100% + 4 * var(--pp)); max-width: calc(15rem + 4 * var(--pp)); margin-inline: calc(-2 * var(--pp)); }
 .po-xmore[data-corner] { left: auto; right: calc(5px * var(--s)); top: calc(2px * var(--s)); z-index: 2; }
 
 /* The corner lobby at 168 px: people two a row, short tags. */
 .po-lobby[data-slim] .po-tag { max-width: 4.5rem; }
+
 /* The free agents sit at the top of the corner, in view without a scroll. */
 .po-lobby[data-slim] :is(.po-spots, .po-lart[data-end]) { margin-top: 0; }
 
-/* r27: the corner's sofas, one under another. */
+/* The corner's sofas, one under another. */
 .po-sofas { display: flex; flex-direction: column; align-items: center; gap: var(--space-6, 24px); }
 
-/* r28: the split main monitor. */
-.po-screen[data-split] { height: calc(10px * var(--s)); padding: 2px 5px; }
+/* The split main monitor. */
+.po-screen[data-split] { height: calc(10px * var(--s)); padding: 2px 5px; background: linear-gradient(transparent 0 50%, rgba(95, 210, 255, .07) 50%) 0 0 / 100% 3px, radial-gradient(120% 200% at 50% 40%, #1d5078, #0e2740 75%); }
 .po-screen[data-split]:not([data-small]) { font-size: calc(2.5px * var(--s) + 2px); justify-content: center; }
 .po-pane { position: absolute; left: calc(4px * var(--s)); top: calc(12px * var(--s)); width: calc(var(--sw, 64) * 1px * var(--s)); height: calc(10px * var(--s)); padding: 0; border: 0; background: none; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .po-pane > .po-screen { left: 0; top: 0; width: 100%; }
@@ -5062,196 +4846,112 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-pane:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .po-desk:has(.po-pane:hover) .po-station:hover::before { background: transparent; }
 .po-screen:not([data-small]) { font-size: calc(2.5px * var(--s) + 2px); }
+
 /* The running command, large and wrapped; types out, then ends in a tick or a cross. */
 .po-screen:not([data-small]) > .po-sline { flex: none; }
 .po-screen:not([data-small]) > .po-sline[data-cur] { align-items: flex-start; }
 .po-screen:not([data-small]) > .po-sline[data-cur] > .po-ell { white-space: normal; overflow-wrap: anywhere; animation: po-typeout 600ms steps(24); }
 .po-screen > .po-sline[data-cur] { color: #fff; }
-.po-screen > .po-sline[data-cur="failed"] { color: #ffb3b3; }
-.po-sline[data-cur="failed"] { color: #ffb3b3; }
+.po-screen > .po-sline[data-cur="failed"], .po-sline[data-cur="failed"] { color: #ffb3b3; }
 .po-ell > .po-cursor { display: inline-block; margin-left: 4px; vertical-align: -1px; }
 .po-end { margin-left: 6px; font-weight: 700; }
 .po-end[data-end="completed"] { color: #5fe08a; }
 .po-end[data-end="failed"] { color: #ff6b6b; }
 @keyframes po-typeout { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
-@media (prefers-reduced-motion: reduce) { .po-screen > .po-sline[data-cur] > .po-ell { animation: none !important; } }
-/* The bubble keeps to its desk's width, clear of the next desk 24 px away. */
-.po-room .po-bslot > .po-blink:has(> .po-bgo) { width: 100%; margin-inline: 0; }
-/* r28: the 3x corner spreads its sofas down the strip. */
+@media (prefers-reduced-motion: reduce) {
+  .po-screen > .po-sline[data-cur] > .po-ell { animation: none !important; }
+}
+
+/* The 3x corner spreads its sofas down the strip. */
 .po-lobby[data-c3] .po-lart[data-end] { flex: 1 1 auto; align-items: stretch; }
 .po-lobby[data-c3] .po-sofas { justify-content: space-around; }
 
-/* r30 A: richer pixel. */
-.po-room { --po-fa: #d9a066; --po-fb: #cf9459; --po-seam: #b57c45; --po-run: #a86d3d; --po-runEdge: #8d5730; --po-plank: #9db8a0; --po-plankB: #8dab92; --po-glow: 126, 205, 255; --po-warm: 255, 214, 130; --po-ga: .3; --po-wa: .42; --po-ink: #2e1d10; --po-inkHalo: rgba(255, 236, 205, .75); --po-sun: rgba(255, 244, 200, .34); }
-:root[data-color-mode="dark"] .po-room { --po-fa: #4a3440; --po-fb: #432e3b; --po-seam: #35232f; --po-run: #33222e; --po-runEdge: #5a3f4a; --po-plank: #2b4350; --po-plankB: #263c49; --po-ga: .34; --po-wa: .4; --po-ink: #fff3df; --po-inkHalo: rgba(20, 10, 18, .8); --po-sun: rgba(150, 180, 255, .13); }
-.po-floor { position: relative; isolation: isolate; background:
-  linear-gradient(rgba(40, 18, 5, .34), transparent 18px),
-  repeating-linear-gradient(90deg, var(--po-seam) 0 3px, transparent 3px 144px) 0 0 / 100% 48px,
-  repeating-linear-gradient(0deg, var(--po-seam) 0 3px, transparent 3px 24px),
-  repeating-linear-gradient(0deg, var(--po-fa) 0 24px, var(--po-fb) 24px 48px); }
-/* Daylight (or the moon) through the windows, across the floor. */
-.po-floor::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: .9;
-  background: linear-gradient(var(--po-sun), transparent 260px); clip-path: polygon(12% 0, 26% 0, 34% 260px, 17% 260px, 12% 0, 54% 0, 68% 0, 77% 260px, 60% 260px, 54% 0); }
-.po-aisle { opacity: 1; border: 0; margin-bottom: var(--space-2); background: repeating-linear-gradient(90deg, transparent 0 9px, rgba(255, 220, 160, .16) 9px 12px) 0 6px / 100% 3px no-repeat, repeating-linear-gradient(90deg, transparent 0 9px, rgba(255, 220, 160, .16) 9px 12px) 0 calc(100% - 6px) / 100% 3px no-repeat, var(--po-run); box-shadow: inset 0 3px 0 rgba(0, 0, 0, .14), inset 0 -3px 0 rgba(255, 255, 255, .06); }
-.po-aisle[data-last] { background: none; box-shadow: none; }
 /* A rug in the agent's own colour, and the light that falls on it. */
-.po-rug { position: absolute; z-index: -2; left: calc(-3px * var(--s)); right: calc(-3px * var(--s)); top: calc(33px * var(--s)); bottom: calc(-10px * var(--s)); background: color-mix(in srgb, var(--po-own) 62%, #6b3a22); box-shadow: inset 0 0 0 calc(1px * var(--s)) color-mix(in srgb, var(--po-own) 60%, #ffe6b8), inset 0 0 0 calc(2px * var(--s)) color-mix(in srgb, var(--po-own) 60%, #5a2f1c), 0 calc(1px * var(--s)) 0 rgba(0, 0, 0, .2); }
-:root[data-color-mode="dark"] .po-rug { background: color-mix(in srgb, var(--po-own) 45%, #20182a); box-shadow: inset 0 0 0 calc(1px * var(--s)) color-mix(in srgb, var(--po-own) 60%, #40304a), inset 0 0 0 calc(2px * var(--s)) color-mix(in srgb, var(--po-own) 35%, #181020); }
-.po-rug::after { content: ""; position: absolute; left: calc(3px * var(--s)); right: calc(1px * var(--s)); top: 0; height: calc(13px * var(--s)); background: linear-gradient(rgba(20, 8, 0, .5) 80%, rgba(20, 8, 0, .22) 80%); }
 .po-stationWrap::before { content: ""; position: absolute; z-index: -1; left: calc(-14px * var(--s)); right: calc(-14px * var(--s)); top: calc(-12px * var(--s)); bottom: calc(-16px * var(--s)); pointer-events: none; }
-.po-stationWrap[data-lit]::before { background: radial-gradient(50% 50% at 50% 45%, rgba(var(--po-glow), var(--po-ga)) 0 45%, rgba(var(--po-glow), calc(var(--po-ga) * .5)) 72%, transparent); }
+.po-stationWrap[data-lit]::before { background: radial-gradient(50% 50% at 50% 45%, rgba(var(--po-glow), var(--po-ga)) 0 45%, rgba(var(--po-glow), calc(var(--po-ga) * .5)) 72%, transparent); opacity: calc(var(--night, 0) * .7); }
 .po-stationWrap[data-state="waiting"]::before { --po-glow: 255, 196, 70; background: radial-gradient(50% 50% at 50% 45%, rgba(var(--po-glow), .5) 0 45%, rgba(var(--po-glow), .22) 72%, transparent); }
-.po-screen { background: linear-gradient(transparent 0 50%, rgba(95, 210, 255, .07) 50%) 0 0 / 100% 3px, radial-gradient(120% 140% at 50% 40%, #1d5078, #0e2740 75%); color: #9fd6f5; }
-.po-screen[data-split] { background: linear-gradient(transparent 0 50%, rgba(95, 210, 255, .07) 50%) 0 0 / 100% 3px, radial-gradient(120% 200% at 50% 40%, #1d5078, #0e2740 75%); }
-.po-side { position: absolute; left: calc(-9.5px * var(--s)); top: 0; pointer-events: none; }
+.po-side { position: absolute; pointer-events: none; }
 .po-side[data-kind="lamp"]::before { content: ""; position: absolute; z-index: -1; left: 50%; top: calc(8px * var(--s)); width: calc(72px * var(--s)); height: calc(72px * var(--s)); transform: translate(-50%, -50%); background: radial-gradient(closest-side, rgba(var(--po-warm), var(--po-wa)) 0 14%, rgba(var(--po-warm), calc(var(--po-wa) * .5)) 40%, rgba(var(--po-warm), calc(var(--po-wa) * .2)) 68%, transparent); }
-.po-desk { position: relative; }
+
 /* Text without boxes. */
-.po-room .po-bslot { min-height: 20px; margin-bottom: 2px; }
-.po-room .po-bslot > .po-blink.po-bubble { flex-direction: row; align-items: center; gap: 6px; width: 100%; max-width: none; margin: 0; padding: 0 4px; height: 20px; background: none; border: 0 !important; box-shadow: none; color: var(--po-ink); text-shadow: 0 0 3px var(--po-inkHalo), 0 0 3px var(--po-inkHalo); line-height: 20px; }
-.po-room .po-bubble::before, .po-room .po-bubble::after { display: none !important; }
 .po-room .po-bline { flex: 1 1 auto; min-width: 0; display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
-.po-room .po-bubble .po-el { color: inherit; opacity: .85; font-weight: 500; }
+.po-room .po-bubble .po-el { font-weight: 500; color: var(--po-tagDim); opacity: 1; padding-left: 2px; }
 .po-room .po-bstep { flex: none; color: inherit; }
 .po-room .po-bstep b { color: inherit; }
-.po-bdot { flex: none; width: 6px; height: 6px; background: #1b9e5a; box-shadow: 0 0 0 2px rgba(60, 220, 130, .35); }
+.po-bdot { flex: none; width: 6px; height: 6px; background: #5fe08a; box-shadow: none; }
 :root[data-color-mode="dark"] .po-bdot { background: #5fe08a; }
 .po-room .po-blink.po-bubble:hover .po-bline { text-decoration: underline; }
 .po-room :is(.po-name, .po-cap, .po-tag, .po-mtag, .po-llabel) { background: none; box-shadow: none; border: 0; color: var(--po-ink); text-shadow: 0 0 3px var(--po-inkHalo), 0 0 3px var(--po-inkHalo), 0 0 2px var(--po-inkHalo); }
 .po-room .po-name { font-weight: 600; padding: 0 2px; line-height: 18px; }
-.po-room .po-cap { line-height: 16px; padding: 0; -webkit-line-clamp: 1; font-weight: 500; }
 .po-room .po-cap[data-mark="waiting"] { color: #fff; background: #a35a00; padding: 0 6px; text-shadow: none; }
 .po-room .po-cap[data-mark="failed"] { color: #fff; background: #b3261e; padding: 0 6px; text-shadow: none; }
 .po-room :is(.po-nameRow, .po-cap) { position: relative; z-index: 1; }
+
 /* The rug runs under the name, so it reads on the agent's colour. */
-.po-rug { bottom: -45px; }
 .po-stationWrap + .po-nameRow > .po-name, .po-stationWrap ~ .po-cap:not([data-mark="waiting"], [data-mark="failed"]), .po-stationWrap + .po-nameRow > .po-mtag { color: #fff; text-shadow: 0 1px 0 rgba(0, 0, 0, .55), 0 0 3px rgba(0, 0, 0, .55); }
-.po-lobby { background: linear-gradient(rgba(10, 30, 20, .28), transparent 18px), repeating-conic-gradient(var(--po-plank) 0 25%, var(--po-plankB) 0 50%) 0 0 / 48px 48px; border-left: 6px solid var(--po-runEdge); box-shadow: inset 6px 0 0 rgba(0, 0, 0, .12); }
-.po-lglow { position: absolute; left: 0; right: 0; top: 0; height: 190px; background: radial-gradient(60% 60% at 50% 34%, rgba(var(--po-warm), .4), transparent); pointer-events: none; }
 .po-lobby > * { z-index: 0; }
 
-/* r31: rooms seen from the side. */
-.po-room { --po-slab: #5d3a22; --po-slabHi: #8a5a36; --po-tagBg: #1d2030; --po-tagInk: #f6f1e4; --po-tagDim: #b9bdd0; grid-template-rows: 8px 1fr; }
-:root[data-color-mode="dark"] .po-room { --po-slab: #120d18; --po-slabHi: #3b2c40; --po-tagBg: #0d0f18; --po-tagInk: #f6f1e4; --po-tagDim: #a9aec6; }
-.po-wall { height: 8px; overflow: hidden; background: linear-gradient(var(--po-slabHi) 3px, var(--po-slab) 3px); }
-.po-wall > * { display: none; }
-.po-floor { padding: 0; background: var(--po-slab); }
-.po-floor::before { display: none; }
-.po-storey { --wa: #f6e6c8; --wb: #efdab4; --wp: #d9b98a; --fa: #c98d55; --fb: #b87c46; position: relative; isolation: isolate; flex: 1 1 0; display: flex; flex-direction: column; box-sizing: border-box;
-  background: linear-gradient(var(--fa) 3px, var(--fb) 3px) 0 calc(100% - 12px) / 100% 45px no-repeat, linear-gradient(rgba(0, 0, 0, .16), transparent 14px), linear-gradient(var(--wp), var(--wp)) 0 calc(100% - 57px) / 100% 54px no-repeat, repeating-linear-gradient(90deg, var(--wa) 0 24px, var(--wb) 24px 48px); }
-.po-storey[data-look="1"] { --wa: #d3e6ee; --wb: #c5dce7; --wp: #94b8c8; --fa: #7d8db0; --fb: #6b7a9c; }
-.po-storey[data-look="2"] { --wa: #dfe8cf; --wb: #d3dfbf; --wp: #a5ba8a; --fa: #b5794a; --fb: #a3693c; }
-:root[data-color-mode="dark"] .po-storey { --wa: #3b3f66; --wb: #363a5e; --wp: #2a2d4c; --fa: #80553c; --fb: #6d4631; }
-:root[data-color-mode="dark"] .po-storey[data-look="1"] { --wa: #2f4a5e; --wb: #2a4356; --wp: #213646; --fa: #454f74; --fb: #3a4364; }
-:root[data-color-mode="dark"] .po-storey[data-look="2"] { --wa: #4a3b52; --wb: #43354a; --wp: #34293b; --fa: #75503a; --fb: #63422f; }
-.po-back { flex: 1 1 auto; min-height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: space-evenly; overflow: hidden; line-height: 0; }
-.po-back > * { flex: none; }
-/* A second tier hangs from a beam. */
-.po-tier { display: block; position: relative; }
-.po-tier + .po-tier::before { content: ""; position: absolute; left: -200px; right: -200px; top: -6px; height: 6px; background: linear-gradient(var(--po-slabHi) 3px, var(--po-slab) 3px); }
-.po-storey > .po-row { padding: 0 24px; margin: 0; align-items: end; }
-.po-storey > .po-aisle, .po-storey > .po-aisle[data-last] { flex: none; height: 12px; min-height: 0; margin: 0; border: 0; box-shadow: none; opacity: 1; background: linear-gradient(var(--po-slabHi) 3px, var(--po-slab) 3px); }
-.po-rug { display: none; }
-.po-floor { isolation: auto; }
-.po-side { z-index: -1; }
 /* Tags: small, dark, square. */
-.po-room .po-bslot { min-height: 18px; margin-bottom: 4px; }
-.po-room .po-bslot > .po-blink.po-bubble { height: 18px; line-height: 18px; padding: 0 6px; width: auto; max-width: 100%; background: var(--po-tagBg) !important; color: var(--po-tagInk); text-shadow: none; font-size: 11.5px; }
-.po-room .po-bubble .po-el { color: var(--po-tagDim); opacity: 1; padding-left: 2px; }
-.po-bdot { background: #5fe08a; box-shadow: none; }
-.po-room .po-desk > .po-nameRow { position: relative; z-index: 2; height: 18px; margin: 4px 0 5px; gap: 6px; padding: 0 6px 0 0; background: var(--po-tagBg); line-height: 18px; font-size: 11.5px; max-width: 100%; overflow: hidden; }
+.po-room .po-desk > .po-nameRow { position: relative; z-index: 2; gap: 6px; background: var(--po-tagBg); line-height: 18px; font-size: 11.5px; overflow: hidden; margin: 0; height: 18px; box-sizing: border-box; justify-content: flex-start; max-width: none; padding: 0 6px; }
 .po-own { flex: none; align-self: stretch; width: 4px; }
-.po-room .po-nameRow > .po-name { flex: 0 0 auto; padding: 0; font-size: 11.5px; line-height: 18px; color: var(--po-tagInk) !important; text-shadow: none !important; }
+.po-room .po-nameRow > .po-name { flex: 0 0 auto; padding: 0; font-size: 11.5px; line-height: 18px; color: var(--po-tagInk) !important; text-shadow: none !important; max-width: 50%; }
 .po-room .po-nameRow > .po-mtag { flex: none; padding: 0; line-height: 0; color: #ffc857 !important; }
-.po-room .po-nameRow > .po-cap, .po-room .po-nameRow > .po-cap[data-mark] { flex: 0 1 auto; display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 18px; padding: 0; background: none; color: var(--po-tagDim); text-shadow: none; }
+.po-room .po-nameRow > .po-cap, .po-room .po-nameRow > .po-cap[data-mark] { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 18px; padding: 0; background: none; text-shadow: none; flex: 1 1 auto; text-align: left; }
 .po-room .po-nameRow[data-mark="waiting"] { background: #8a4b00; }
 .po-room .po-nameRow[data-mark="waiting"] > .po-cap { color: #fff; }
 .po-room .po-nameRow[data-mark="failed"] { background: #a3211b; }
 .po-room .po-nameRow[data-mark="failed"] > .po-cap { color: #fff; }
 .po-room .po-tag { background: var(--po-tagBg); color: var(--po-tagInk); text-shadow: none; padding: 0 5px; font-size: 11px; line-height: 16px; }
 .po-room .po-xmore { background: var(--po-tagBg); color: var(--po-tagInk); box-shadow: none; border: 0; }
-/* The lobby: rooms at the same height, through a doorway from each desk row. */
-.po-room .po-lobby { padding: 0; gap: 0; border-left: 0; box-shadow: none; background: var(--po-slab); }
-.po-lobby > .po-llabel, .po-lglow { display: none; }
-.po-lstorey { --fa: #c98d55; --fb: #b87c46; }
-.po-lstorey[data-look="0"] { --wa: #f3d9c4; --wb: #eccdb4; --wp: #cf9d7a; }
-:root[data-color-mode="dark"] .po-lstorey[data-look="0"] { --wa: #4b3450; --wb: #442f49; --wp: #35243a; }
-.po-lstorey::before { content: ""; position: absolute; z-index: 1; left: 0; top: 0; bottom: 96px; width: 9px; background: linear-gradient(90deg, var(--po-slabHi) 3px, var(--po-slab) 3px); border-bottom: 3px solid var(--po-slabHi); }
-.po-lstorey > .po-lart, .po-lstorey > .po-sofas { position: relative; margin: 0 0 8px; align-items: center; justify-content: center; }
-.po-lstorey .po-seats { padding-top: 0 !important; }
-.po-lstorey .po-sitter > .po-tag { top: auto; bottom: 100%; margin: 0 0 3px; }
 
-/* r32: phone width. */
-.po-room[data-small] { grid-template-rows: 8px auto 1fr; }
-.po-room[data-small] .po-floor > .po-storey { flex: none; }
-.po-room[data-small] .po-lstorey > .po-lback { flex: 1 1 auto; }
-.po-room[data-small] .po-floor { padding: 0; }
-.po-room[data-small] .po-storey { background-size: 100% 41px, auto, 100% 38px, auto; background-position: 0 calc(100% - 12px), 0 0, 0 calc(100% - 53px), 0 0; }
-.po-room[data-small] .po-storey > .po-row, .po-room[data-small] .po-storey > .po-row:has(> .po-desk:only-child) { padding: 0 12px; justify-content: center; gap: 0 12px; }
-.po-room[data-small] .po-back { flex: none; min-height: 0; padding: 4px 0; }
-.po-room[data-small] .po-storey > .po-aisle { height: 12px; min-height: 0; margin: 0; }
-.po-room[data-small] .po-side { display: none; }
-.po-room[data-small] .po-bslot { min-height: 18px; margin-bottom: 3px; }
+/* The lobby: rooms at the same height, through a doorway from each desk row. */
+.po-room .po-lobby { border-left: 0; box-shadow: none; padding: 0; gap: 0; justify-content: space-evenly; }
+.po-lobby > .po-llabel { display: none; }
+
+/* Phone width. */
 .po-room[data-small] .po-desk { min-width: 0; }
-.po-screen[data-small] { flex-direction: column; align-items: stretch; justify-content: flex-end; padding: 2px 4px; font-size: 9.5px; line-height: 1.25; }
+.po-screen[data-small] { gap: 3px; flex-direction: column; align-items: stretch; justify-content: flex-end; padding: 2px 4px; font-size: 9.5px; line-height: 1.25; }
 .po-screen[data-small] > .po-sline { flex: none; }
 .po-screen[data-small]:not([data-split]) .po-ell { white-space: normal; overflow-wrap: anywhere; }
 .po-screen[data-small][data-split] { justify-content: center; }
-.po-room[data-small] .po-lobby { border-top: 0; padding: 0; }
-.po-room[data-small] .po-lstorey::before { display: none; }
-.po-room[data-small] .po-lback { flex-direction: row; justify-content: space-evenly; }
-.po-lrow { display: flex; align-items: flex-end; justify-content: space-evenly; line-height: 0; margin: 14px 0 8px; }
-.po-lrow .po-sofas { margin: 0; }
 
-/* r33: about this page, beside the gear. */
+/* About this page, beside the gear. */
 .po-infoWrap { position: relative; display: inline-flex; }
 .po-info[data-open] { background: var(--surface-control-selected); }
 .po-infoPop { position: absolute; z-index: 20; top: calc(100% + 8px); right: -8px; width: 17rem; box-sizing: border-box; padding: var(--space-3); background: var(--surface-elevated); color: var(--text-primary); border: 1px solid var(--border-standard); border-radius: var(--radius-card, 12px); box-shadow: var(--shadow-popover); text-align: left; }
 .po-page[data-small] .po-infoPop { right: -150px; }
 
-/* r34: one open floor. */
-.po-room, .po-room[data-small] { grid-template-rows: auto 1fr; --po-wa1: #f6e6c8; --po-wa2: #efdab4; --po-wbase: #8a5a36; background:
-  repeating-linear-gradient(90deg, var(--po-seam) 0 3px, transparent 3px 144px) 0 0 / 100% 48px,
-  repeating-linear-gradient(0deg, var(--po-seam) 0 3px, transparent 3px 24px),
-  repeating-linear-gradient(0deg, var(--po-fa) 0 24px, var(--po-fb) 24px 48px); }
-:root[data-color-mode="dark"] .po-room { --po-wa1: #3b3f66; --po-wa2: #363a5e; --po-wbase: #1f1a2c; }
-.po-room[data-below], .po-room[data-small] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
-.po-wall { display: flex; align-items: flex-start; box-sizing: border-box; border-bottom: calc(3px * var(--pp) / 2) solid var(--po-wbase); background: repeating-linear-gradient(90deg, var(--po-wa1) 0 24px, var(--po-wa2) 24px 48px); }
+/* One open floor. */
+.po-room, .po-room[data-small] { --po-wa1: #f6e6c8; --po-wa2: #efdab4; --po-wbase: #8a5a36; --st: #eceeed; --st2: #e3e7e5; --seam: #d2d8d5; --po-sun: rgba(255, 255, 255, .55); }
+.po-room[data-below], .po-room[data-small] { grid-template-columns: minmax(0, 1fr); }
 .po-wall > * { display: block; flex: none; }
-.po-floor, .po-room[data-small] .po-floor { background: none; padding: 12px 0 8px; display: flex; flex-direction: column; gap: 8px; }
+.po-floor, .po-room[data-small] .po-floor { background: none; padding: 12px 0 8px; display: flex; flex-direction: column; gap: 0; padding-bottom: 8px; }
+
 /* Daylight, or the moon, from the wall's windows. */
-.po-floor::before { display: block; content: ""; position: absolute; inset: 0; z-index: -1; opacity: .9; background: linear-gradient(rgba(40, 18, 5, .3), transparent 14px), linear-gradient(var(--po-sun), transparent 260px); clip-path: none; pointer-events: none; }
-.po-floor { isolation: isolate; }
+.po-floor::before { content: ""; position: absolute; inset: 0; z-index: -1; opacity: .9; background: linear-gradient(rgba(40, 18, 5, .3), transparent 14px), linear-gradient(var(--po-sun), transparent 260px); clip-path: none; pointer-events: none; display: none; }
 .po-floor > .po-row, .po-room[data-small] .po-floor > .po-row, .po-room[data-small] .po-floor > .po-row:has(> .po-desk:only-child) { padding: 0; margin: 0; gap: 0 var(--po-gap); justify-content: center; align-items: end; }
 .po-floor > .po-row > .po-desk { gap: 0; align-items: flex-start; }
 .po-room[data-small] .po-row:has(> .po-desk:only-child) { justify-content: start; }
+
 /* One tag: the bar over the monitor. */
-.po-room .po-desk > .po-nameRow { margin: 0; height: 18px; box-sizing: border-box; justify-content: flex-start; max-width: none; }
-.po-room .po-nameRow > .po-blink.po-bubble { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: row; align-items: center; gap: 5px; width: auto; max-width: none; height: 18px; margin: 0; padding: 0; border: 0 !important; background: none !important; box-shadow: none; color: var(--po-tagDim); text-shadow: none; font-size: 11px; line-height: 18px; }
+.po-room .po-nameRow > .po-blink.po-bubble { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: row; align-items: center; gap: 5px; width: auto; max-width: none; height: 18px; margin: 0; padding: 0; border: 0 !important; background: none !important; box-shadow: none; text-shadow: none; line-height: 18px; }
 .po-room .po-nameRow .po-bline { font-weight: 500; }
-.po-room .po-nameRow .po-el { margin-left: auto; color: var(--po-tagInk); }
-.po-room .po-nameRow > .po-cap, .po-room .po-nameRow > .po-cap[data-mark] { flex: 1 1 auto; text-align: left; }
-.po-room .po-nameRow > .po-name { max-width: 50%; }
-.po-room[data-small] .po-nameRow { gap: 4px; padding-right: 4px; }
+.po-room .po-nameRow .po-el { margin-left: auto; color: var(--po-tagDim); }
+.po-room[data-small] .po-nameRow { gap: 4px; padding: 0 5px; }
 .po-room .po-nameRow .po-bdot { display: none; }
-.po-side, .po-room[data-small] .po-side { display: block; left: calc(-12px * var(--s)); top: 0; z-index: -1; }
-.po-side[data-side="right"] { left: auto; right: calc(-12px * var(--s)); }
+.po-side, .po-room[data-small] .po-side { display: block; top: 0; z-index: -1; left: calc(-19px * var(--s)); }
+
 /* A visitor stands in the lane beside the desk; what it says lies on the desk's front. */
 .po-visitor, .po-room[data-small] .po-visitor { left: calc(-13px * var(--s)); bottom: 0; max-width: none; }
-.po-visitor[data-side="right"] { left: auto; right: calc(-13px * var(--s)); }
-.po-visitor > .po-person { position: relative; }
-.po-room .po-visitor > .po-say { position: absolute; bottom: calc(1px * var(--s)); left: calc(14px * var(--s)); width: auto; padding: 3px 5px; background: var(--po-tagBg); color: var(--po-tagInk); box-shadow: none; border: 0; }
+.po-room .po-visitor > .po-say { position: absolute; width: auto; padding: 3px 5px; background: var(--po-tagBg); color: var(--po-tagInk); box-shadow: none; border: 0; }
 .po-room .po-visitor > .po-say > :is(span:not(.po-picon), .po-bgo) { display: none; }
-.po-room .po-visitor[data-side="right"] > .po-say { left: auto; right: calc(14px * var(--s)); }
-.po-room .po-visitor .po-tag { position: absolute; top: 100%; margin-top: 1px; }
+.po-room .po-visitor .po-tag { position: absolute; top: 100%; margin-top: 1px; left: 50%; transform: translateX(-50%); max-width: calc(15px * var(--s)); gap: 3px; font-size: 10.5px; padding: 0 3px; }
 .po-desk[data-visit] > .po-nameRow { max-width: none; margin-right: 0; }
 .po-desk[data-queue], .po-room[data-small] .po-desk[data-queue] { margin-bottom: 0; }
+
 /* The lobby, on the same floor. */
-.po-room .po-lobby { background: none; padding: 0; gap: 0; justify-content: space-evenly; }
-.po-room[data-below] .po-lobby, .po-room[data-small] .po-lobby { grid-column: 1; grid-row: 3; padding: 0 0 10px; }
-.po-room:not([data-below]) .po-lobby { background: linear-gradient(90deg, rgba(0, 0, 0, .16) 3px, transparent 3px), rgba(255, 220, 170, .1); }
-.po-band { display: flex; align-items: flex-end; justify-content: space-evenly; line-height: 0; }
-.po-band { position: relative; isolation: isolate; }
+.po-room[data-below] .po-lobby, .po-room[data-small] .po-lobby { grid-column: 1; padding: 0 0 10px; grid-row: 2 !important; }
+.po-band { display: flex; align-items: flex-end; justify-content: space-evenly; line-height: 0; position: relative; isolation: isolate; }
 .po-band:not([data-band="0"])::before { content: ""; position: absolute; z-index: -1; left: 14%; right: 14%; bottom: calc(-5px * var(--s)); height: calc(17px * var(--s)); --rug: 224, 160, 70; background: rgba(var(--rug), .55); box-shadow: inset 0 0 0 calc(1px * var(--s)) rgba(255, 240, 210, .35), inset 0 0 0 calc(2px * var(--s)) rgba(var(--rug), .5); }
 .po-band[data-band="2"]::before { --rug: 88, 150, 90 !important; }
 .po-band[data-band="3"]::before { --rug: 200, 85, 61 !important; }
@@ -5260,38 +4960,20 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-lobby > .po-spots { margin-top: 0; padding: 0 8px; }
 .po-room .po-lobby .po-sitter > .po-tag { top: auto; bottom: 100%; margin: 0 0 2px; }
 
-/* r35: the park, the plates and the closer rows. */
-.po-room, .po-room[data-small] { --st: #eceeed; --st2: #e3e7e5; --seam: #d2d8d5; --po-sun: rgba(255, 255, 255, .55); background:
-  repeating-linear-gradient(90deg, var(--seam) 0 2px, transparent 2px 72px),
-  repeating-linear-gradient(0deg, var(--seam) 0 2px, transparent 2px 72px),
-  repeating-conic-gradient(var(--st) 0 25%, var(--st2) 0 50%) 0 0 / 144px 144px; }
-:root[data-color-mode="dark"] .po-room { --st: #3d4557; --st2: #394152; --seam: #2f3645; --po-sun: rgba(255, 200, 130, .1); --po-warm: 255, 205, 120; }
+/* The park, the plates and the closer rows. */
 .po-room, .po-room[data-below], .po-room[data-small] { grid-template-rows: auto 1fr !important; }
 .po-room:not([data-below]) { grid-template-rows: 1fr !important; }
-.po-wall { position: absolute; z-index: 0; top: 0; left: 0; right: 0; border-bottom: 0; background: none; overflow: hidden; }
-.po-floor { grid-row: 1; grid-column: 1; }
-.po-room[data-below] .po-lobby, .po-room[data-small] .po-lobby { grid-row: 2 !important; }
 .po-room:not([data-below]) > .po-lobby { grid-row: 1; padding-top: calc(var(--glass) - 23 * var(--ls)) !important; }
-.po-floor::before { display: none; }
-/* The panes' light on the floor, and the wall's foot in shade. */
-.po-light { position: absolute; z-index: -1; left: 0; right: 0; top: var(--glass); height: 210px; pointer-events: none; background: linear-gradient(rgba(40, 60, 80, .18), transparent 9px), repeating-linear-gradient(112deg, rgba(255, 252, 235, .75) 0 62px, transparent 62px 96px); -webkit-mask-image: linear-gradient(#000, transparent); mask-image: linear-gradient(#000, transparent); }
-:root[data-color-mode="dark"] .po-light { background: linear-gradient(rgba(0, 0, 0, .3), transparent 9px), repeating-linear-gradient(112deg, rgba(150, 180, 230, .13) 0 62px, transparent 62px 96px); }
+
 /* Each desk's shadow on the floor. */
-.po-rug, .po-rug::after { display: block; background: none; box-shadow: none; }
-.po-rug::after { display: none; }
-.po-rug, :root[data-color-mode="dark"] .po-rug { z-index: -1; left: calc(1px * var(--s)); right: calc(-3px * var(--s)); top: calc(40px * var(--s)); bottom: calc(-2px * var(--s)); background: rgba(30, 45, 60, .2); }
-:root[data-color-mode="dark"] .po-rug { background: rgba(0, 0, 0, .34); }
-.po-grass { position: absolute; z-index: -2; top: var(--glass); bottom: 0; background-repeat: repeat-y; image-rendering: pixelated; }
-.po-floor, .po-room[data-small] .po-floor { gap: 0; padding-bottom: 8px; }
 .po-floor > .po-row:not(:has(~ .po-row)) { margin-bottom: 0 !important; }
 .po-floor > .po-row, .po-room[data-small] .po-floor > .po-row, .po-room[data-small] .po-floor > .po-row:has(> .po-desk:only-child) { margin-bottom: calc(-9px * var(--s)); }
+
 /* The bar: thread and time. */
-.po-room .po-desk > .po-nameRow { padding: 0 6px; }
 .po-room .po-nameRow > .po-blink.po-bubble, .po-room .po-nameRow > .po-cap, .po-room .po-nameRow > .po-cap[data-mark] { font-size: 11.5px; color: var(--po-tagInk); }
-.po-room .po-nameRow .po-el { color: var(--po-tagDim); }
-.po-room[data-small] .po-nameRow { padding: 0 5px; }
+
 /* The name plate, on the desk's front edge. */
-.po-room .po-plate { position: absolute; z-index: 2; top: calc(24px * var(--s)); display: flex; align-items: center; gap: 4px; box-sizing: border-box; height: 17px; padding: 0 4px 0 0; overflow: hidden; border: 0; background: #232a3b; color: #fff; font: inherit; line-height: 17px; cursor: pointer; box-shadow: 0 2px 0 rgba(20, 25, 40, .3); }
+.po-room .po-plate { position: absolute; z-index: 2; top: calc(24px * var(--s)); display: flex; align-items: center; gap: 4px; box-sizing: border-box; height: 17px; padding: 0 4px 0 0; overflow: hidden; border: 0; color: #fff; font: inherit; line-height: 17px; cursor: pointer; background: #1d2030; box-shadow: 0 2px 0 rgba(12, 10, 14, .45); }
 .po-room .po-plate > .po-name, .po-desk:has(.po-station:hover) .po-plate > .po-name { flex: 0 1 auto; min-width: 0; max-width: none; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; box-shadow: none; font-size: 11px; font-weight: 600; line-height: 17px; color: #fff !important; text-shadow: none !important; }
 .po-room .po-plate > .po-mtag { flex: none; display: block; padding: 0; line-height: 0; background: none; box-shadow: none; color: #ffc857 !important; }
 .po-room .po-plate:hover { background: #35405a; }
@@ -5300,45 +4982,39 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-room[data-small] .po-plate > .po-name { font-size: 10px; letter-spacing: -.15px; line-height: 15px; }
 .po-room .po-plate > .po-own { width: 3px; }
 .po-room .po-plate > .po-mtag > * { color: #ffc857 !important; fill: #ffc857 !important; }
+
 /* Trees in the outer lanes; the lamps warm the path in the evening. */
-.po-side, .po-room[data-small] .po-side { left: calc(-19px * var(--s)); }
 .po-side[data-side="right"], .po-room[data-small] .po-side[data-side="right"] { left: auto; right: calc(-20px * var(--s)); }
-:root:not([data-color-mode="dark"]) .po-side[data-kind="lamp"]::before { opacity: .35; }
+
 /* Visitors: */
 .po-room[data-small] .po-visitor[data-side="right"] { left: auto; right: calc(-13px * var(--s)); }
+
 /* The note over the head; a line goes back up the lane. */
 .po-room .po-visitor > .po-say, .po-room .po-visitor[data-side="right"] > .po-say { left: calc(6px * var(--s)); right: auto; bottom: calc(24px * var(--s)); transform: translateX(-50%); }
 .po-room .po-visitor[data-side="right"] > .po-say { left: auto; right: calc(6px * var(--s)); transform: translateX(50%); }
-.po-room .po-visitor .po-tag { left: 50%; transform: translateX(-50%); max-width: calc(15px * var(--s)); gap: 3px; font-size: 10.5px; padding: 0 3px; }
 .po-room[data-small] .po-visitor .po-tag { max-width: calc(20px * var(--s)); font-size: 10px; }
 .po-room .po-visitor .po-tag > .po-picon { display: none; }
 .po-room .po-visitor .po-tag b { flex: none; color: #ffc857; }
 .po-inline { width: calc(12px * var(--s)); height: calc(24px * var(--s)); }
 .po-room .po-inline > .po-qspot { position: absolute; left: 0; bottom: calc(var(--at) * 9px * var(--s)); }
+
 /* The lobby. */
-.po-room:not([data-below]) .po-lobby { background: var(--po-lawnEdge, linear-gradient(90deg, #74b85f 3px, #8fce77 3px 12px, #74b85f 12px 15px, transparent 15px)) 0 var(--glass) no-repeat; padding-left: 12px; }
-:root[data-color-mode="dark"] .po-room:not([data-below]) .po-lobby { background: linear-gradient(90deg, #234a36 3px, #2c5a41 3px 12px, #234a36 12px 15px, transparent 15px) 0 var(--glass) no-repeat; }
-.po-band[data-band]::before { content: ""; position: absolute; z-index: -1; bottom: calc(-5px * var(--s)); left: 5%; right: 5%; height: calc(14px * var(--s)); background: var(--lawn) 0 0 / calc(40px * var(--s)) calc(14px * var(--s)) repeat-x !important; box-shadow: none; image-rendering: pixelated; }
+.po-room:not([data-below]) .po-lobby { padding-left: 12px; }
+.po-band[data-band]::before { content: ""; position: absolute; z-index: -1; bottom: calc(-5px * var(--s)); left: 5%; right: 5%; height: calc(14px * var(--s)); background: var(--lawn) 0 0 / calc(40px * var(--s)) calc(14px * var(--s)) repeat-x !important; box-shadow: none; image-rendering: pixelated; display: none; }
 .po-room:not([data-below]):not([data-small]) .po-lobby > .po-spots { row-gap: 8px; }
 .po-room .po-lobby > .po-lmore { align-self: center; position: static; }
 .po-low { margin-top: auto; padding-bottom: 6px; }
 .po-low::before { display: none; }
 
-/* r36: one light, dark frames, stone. The room looks the same in both colour modes. */
+/* One light, dark frames, stone. The room looks the same in both colour modes. */
 .po-room, .po-room[data-small], :root[data-color-mode="dark"] .po-room { --po-tagBg: #1d2030; --po-tagInk: #f6f1e4; --po-tagDim: #b9bdd0; background: #8a857f; }
 .po-ground { position: absolute; z-index: 0; inset: 0; overflow: hidden; pointer-events: none; }
 .po-ground > canvas { position: absolute; left: 0; image-rendering: pixelated; max-width: none; }
 .po-view { position: absolute; left: 0; top: 0; image-rendering: pixelated; max-width: none; }
 .po-wall > .po-signs { position: absolute; left: 0; top: 0; max-width: none; }
-.po-rug, :root[data-color-mode="dark"] .po-rug { display: none; }
 .po-room .po-lobby, .po-room:not([data-below]) .po-lobby, :root[data-color-mode="dark"] .po-room:not([data-below]) .po-lobby { background: none; }
-.po-band[data-band]::before { display: none; }
-.po-stationWrap[data-lit]::before { opacity: calc(var(--night, 0) * .7); }
 .po-side[data-kind="lamp"]::before, :root:not([data-color-mode="dark"]) .po-side[data-kind="lamp"]::before { opacity: calc(var(--night, 0) * .9); }
-.po-room .po-plate { background: #1d2030; box-shadow: 0 2px 0 rgba(12, 10, 14, .45); }
-
 .po-room .po-xscreen { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 3px; padding: 0 2px; border: 0; background: linear-gradient(transparent 0 50%, rgba(95, 210, 255, .07) 50%) 0 0 / 100% 3px, radial-gradient(120% 140% at 50% 40%, #1d5078, #0e2740 75%); color: #d8f1ff; }
 .po-room .po-xscreen[data-kind="wait"] { background: #4a3510; }
 .po-room .po-xscreen > .po-cursor { flex: none; }
-
 `;
