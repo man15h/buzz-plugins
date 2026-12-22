@@ -404,7 +404,6 @@ export function apply(ctx) {
       {
         type: "button",
         className: "pt-more",
-        "data-pt-key": "more",
         "aria-haspopup": "menu",
         "aria-expanded": expanded,
         "aria-label": `${hidden.length} more ${label.toLowerCase()}${unread ? ", some unread" : ""}`,
