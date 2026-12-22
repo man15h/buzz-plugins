@@ -443,38 +443,57 @@ export function apply(ctx) {
     const wanted = askThreads(people, Date.now()).join(",");
     // "pubkey|channelId|root" -> when the message there was sent.
     const [asks, setAsks] = React.useState(() => new Map());
-    const asksSeen = React.useRef(asks);
-    asksSeen.current = asks;
     // The same check with another agent as the one asked, in the thread of the
     // agent's latest turn only.
     const [crewWait, setCrewWait] = React.useState(() => new Map());
-    const crewSeen = React.useRef(crewWait);
-    crewSeen.current = crewWait;
     const crewKeys = people.map((person) => person.pubkey).join(",");
     const latestKeys = people.map(latestThread).filter(Boolean).join(",");
+    // What the open views' checks read and write between renders.
+    // views: entry -> { check, close }.
+    const store = React.useRef();
+    store.current ??= { views: new Map(), asks, crewWait, latest: new Set(), crew: new Set() };
     React.useEffect(() => {
-      if (!session?.thread || !viewer || !wanted) {
-        setCrewWait((current) => (current.size ? new Map() : current));
-        setAsks((current) => (current.size ? new Map() : current));
-        return;
+      const { views } = store.current;
+      return () => {
+        for (const view of views.values()) view.close();
+        views.clear();
+      };
+    }, [session, viewer]);
+    // A thread that stays wanted keeps its view; only added and dropped ones
+    // open and close.
+    React.useEffect(() => {
+      const now = store.current;
+      const { views } = now;
+      const entries = session?.thread && viewer && wanted ? wanted.split(",") : [];
+      now.latest = new Set(latestKeys.split(","));
+      now.crew = new Set(crewKeys.split(","));
+      const putAsks = (next) => setAsks((now.asks = next));
+      const putCrewWait = (next) => setCrewWait((now.crewWait = next));
+      for (const [entry, view] of [...views]) {
+        if (entries.includes(entry)) continue;
+        view.close();
+        views.delete(entry);
       }
-      // Both carry over while still wanted: a new view's first snapshot may
+      // Waits carry over while still wanted: a new view's first snapshot may
       // hold only what the session has cached.
-      const entries = wanted.split(",");
-      const latest = new Set(latestKeys.split(","));
-      const found = new Map([...asksSeen.current].filter(([entry]) => entries.includes(entry)));
-      const still = new Set(entries.filter((entry) => latest.has(entry)).map((entry) => entry.split("|")[0]));
-      const crewFound = new Map([...crewSeen.current].filter(([pubkey]) => still.has(pubkey)));
-      const crew = new Set(crewKeys.split(","));
-      const stops = [];
+      const asked = new Map([...now.asks].filter(([entry]) => entries.includes(entry)));
+      if (asked.size !== now.asks.size) putAsks(asked);
+      const still = new Set(entries.filter((entry) => now.latest.has(entry)).map((entry) => entry.split("|")[0]));
+      const waits = new Map([...now.crewWait].filter(([pubkey]) => still.has(pubkey)));
+      if (waits.size !== now.crewWait.size) putCrewWait(waits);
       for (const entry of entries) {
+        // Kept: checked again, as the latest threads or the crew may differ.
+        if (views.has(entry)) {
+          views.get(entry).check();
+          continue;
+        }
         const [pubkey, channelId, root] = entry.split("|");
         let view;
         try {
           view = session.thread(channelId, root);
         } catch {
           // Unread, so nothing could clear it.
-          found.delete(entry);
+          if (now.asks.has(entry)) putAsks(new Map([...now.asks].filter(([key]) => key !== entry)));
           continue;
         }
         const check = () => {
@@ -483,31 +502,31 @@ export function apply(ctx) {
           const ready = snapshot.status === "ready";
           const since = askedSince(messages, pubkey, viewer);
           // Shown as soon as it is seen; dropped only by a ready snapshot.
-          if ((since || ready) && found.get(entry) !== since) {
-            if (since) found.set(entry, since);
-            else found.delete(entry);
-            setAsks(new Map(found));
+          if ((since || ready) && now.asks.get(entry) !== since) {
+            const next = new Map(now.asks);
+            if (since) next.set(entry, since);
+            else next.delete(entry);
+            putAsks(next);
           }
-          if (!latest.has(entry)) return;
-          const onCrew = since ? undefined : crewAskedSince(messages, pubkey, crew);
-          if ((onCrew || ready) && (onCrew?.at !== crewFound.get(pubkey)?.at || onCrew?.who !== crewFound.get(pubkey)?.who)) {
-            if (onCrew) crewFound.set(pubkey, onCrew);
-            else crewFound.delete(pubkey);
-            setCrewWait(new Map(crewFound));
+          if (!now.latest.has(entry)) return;
+          const onCrew = since ? undefined : crewAskedSince(messages, pubkey, now.crew);
+          const before = now.crewWait.get(pubkey);
+          if ((onCrew || ready) && (onCrew?.at !== before?.at || onCrew?.who !== before?.who)) {
+            const next = new Map(now.crewWait);
+            if (onCrew) next.set(pubkey, onCrew);
+            else next.delete(pubkey);
+            putCrewWait(next);
           }
         };
         const stop = view.subscribe(check);
-        view.refresh?.()?.catch?.(() => {});
-        check();
-        stops.push(() => {
+        const close = () => {
           stop?.();
           view.dispose?.();
-        });
+        };
+        views.set(entry, { check, close });
+        view.refresh?.()?.catch?.(() => {});
+        check();
       }
-      // Waits in threads no longer wanted are gone.
-      setAsks(new Map(found));
-      if (crewFound.size !== crewSeen.current.size || [...crewFound].some(([pubkey, wait]) => crewSeen.current.get(pubkey) !== wait)) setCrewWait(new Map(crewFound));
-      return () => stops.forEach((stop) => stop());
     }, [session, viewer, wanted, latestKeys, crewKeys]);
     const asking = React.useMemo(() => {
       const newest = new Map();
@@ -2256,7 +2275,7 @@ const latestThread = ({ pubkey, live, latest }) => (!live.length && latest?.root
 
 // The threads read for who waits on the viewer, as "pubkey|channelId|root":
 // every agent's newest first, then every agent's second, up to ASK_VIEWS.
-// Sorted, so a new order alone doesn't reopen the views.
+// Sorted, so a new order alone changes nothing.
 function askThreads(people, now) {
   const ranked = [];
   for (const person of people) {
