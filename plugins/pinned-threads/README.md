@@ -15,15 +15,14 @@ in a channel's sidebar menu. DMs and Solo chats don't offer Pin channel.
 
 - Each side's chips sit in a tray led by a pin icon. A chip stays bare until
   you point at it.
-- A chip shows unread the way the sidebar does: a bold title, plus a dot for
-  mentions and replies. Three dots mean an agent is working in the thread, or
-  anywhere in a pinned channel.
+- An unread chip has a bold title and a dot. Three dots mean an agent is
+  working in the thread, or anywhere in a pinned channel.
 - Right-click a chip (or press Shift+F10) to **Rename** it in place (Enter
   saves, Esc cancels, an empty name goes back to the thread's title), pick a
   **Color** for its icon (None plus 8 colours), or **Unpin** it.
-- Chips shrink to 9rem wide, and each side leaves Search at least 10rem of
-  its half of the bar. After that, a **+N** button lists the rest of that
-  side.
+- A chip is at most 7.75rem wide; a longer name ends in "…". Each side
+  leaves Search at least 10rem of its half of the bar, and pins that don't
+  fit go behind a **+N** button that lists the rest of that side.
 - With nothing pinned on a side, its tray is hidden. A thread that's already
   pinned shows **Unpin thread** in its tab menu instead, and a pinned
   channel's messages show **Unpin channel**.
@@ -67,6 +66,11 @@ plugins → Add**, then **Browse** under Add from folder, and pick the clone's
 ## Mockups
 
 Design sheets, in [`mockups/`](mockups/).
+
+![Pins in the title bar: channel and thread trays beside Search, +N at 1024 px, chip states in dark and light, and the bar with no pins](mockups/title-bar-pins.png)
+
+The four sheets below are the earlier layout, with pins on a row below the
+title bar.
 
 ![Unread marks, the pinned-tab row, overflow and the right-click menu, light and dark](mockups/pinned-threads-1.png)
 
