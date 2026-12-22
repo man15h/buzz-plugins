@@ -733,6 +733,8 @@ export function apply(ctx) {
     const wide36 = Math.ceil((roomWidth || 900) / scale) * 2;
     const spots = shape.lanes.map(({ x, w }) => Math.round(((x + w / 2) / scale) * 2)).slice(0, 6);
     const view36 = React.useMemo(() => ({ w: wide36, tall: Math.ceil(shape.glass / scale) * 2, over: shape.over * 2, rain: skyOf(dark, now) === "rain", hour: hourOf(now), near: spots }), [wide36, shape.glass, shape.over, scale, skyOf(dark, now), hourOf(now), spots.join()]);
+    const scene = useSettled(view36, roomWidth > 0 && view.height > 0);
+    const signWidth = Math.ceil(roomWidth / scale) || 300, signHeight = Math.ceil(shape.glass / scale), signs = shape.below ? "" : "lobby";
     const rows = [];
     for (let index = 0; index < people.length; index += perRow) rows.push(people.slice(index, index + perRow));
     const kind = small ? "pair" : slim && !shape.below ? "sofa" : "full";
@@ -840,12 +842,13 @@ export function apply(ctx) {
             "data-night": roomLight.night > 0.25 ? "" : undefined,
             style: small ? { "--glass": `${shape.glass}px` } : { "--glass": `${shape.glass}px`, "--ls": `${scale}px`, "--night": roomLight.night.toFixed(2), "--po-lobby": `${slim ? shape.corner : shape.lobbyPx}px`, "--po-aisle": `${view.aisle}px` },
           },
-          h(Ground, { room, view: view36, scale, reduced, stamp: `${people.length}:${lobby.length}:${roomWidth}:${view.height}:${shape.over}:${roomLight.key}` }),
+          scene && h(Ground, { room, view: scene, live: view36, scale, reduced }),
           h(
             "div",
             { className: "po-wall", "aria-hidden": true, style: { height: `${shape.glass}px` } },
-            h(Park, { ...view36, scale, reduced }),
-            h(Art, { className: "po-signs", svg: parkArt(Math.ceil(roomWidth / scale) || 300, Math.ceil(shape.glass / scale), now, shape.below ? "" : "lobby"), width: (Math.ceil(roomWidth / scale) || 300) * scale, height: Math.ceil(shape.glass / scale) * scale }),
+            scene && h(Park, { view: scene, live: view36, scale, reduced }),
+            h(Art, { className: "po-signs", svg: parkArt(signWidth, signHeight, now, signs), width: signWidth * scale, height: signHeight * scale }),
+            h(Art, { className: "po-signs po-letters", svg: signLetters(signWidth, signHeight, signs), width: signWidth * scale, height: signHeight * scale }),
           ),
           h(
             "div",
@@ -1001,6 +1004,7 @@ export function apply(ctx) {
                 h(Art, { svg: art("type"), width, height, className: "po-frameB" }),
               )
             : h("span", { key: pose ?? "away", className: "po-frames", "data-fade": reduced ? "" : undefined }, h(Art, { svg: art(pose), width, height })),
+          look.prop === "mug" && !reduced && [1, 2].map((x) => h("span", { key: `steam${x}`, className: "po-steam", "aria-hidden": true, style: { left: `${(seat - 9 + x) * scale}px`, top: `${(DESK_TOP - 1) * scale}px` } })),
           entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], small, split: !!pane }),
         ),
         pane &&
@@ -2206,40 +2210,81 @@ export function apply(ctx) {
     return h(Art, { svg: personArt(BIG_HEAD, dark, look), width: 12 * 2, height: 9 * 2 });
   }
 
-  // Runs `draw(ms)` ten times a second while the page is on screen; once, when motion is reduced.
-  function useFrames(draw, reduced, every = 1000 / PARK_FPS) {
+  // Runs `draw(ms)` when `deps` change, and every `every` ms while the canvas is in view on a visible
+  // page. With reduced motion it draws one still frame.
+  function useFrames(canvas, draw, deps, reduced, every = 1000 / PARK_FPS) {
     const latest = React.useRef(draw);
     latest.current = draw;
-    React.useLayoutEffect(() => { latest.current(performance.now()); });
+    React.useLayoutEffect(() => { latest.current(reduced ? 0 : performance.now()); }, [...deps, reduced]);
     React.useEffect(() => {
       if (reduced) return undefined;
-      const timer = setInterval(() => { if (!document.hidden) latest.current(performance.now()); }, every);
-      return () => clearInterval(timer);
+      let timer, seen = true;
+      const update = () => {
+        const on = seen && !document.hidden;
+        if (on && !timer) timer = setInterval(() => latest.current(performance.now()), every);
+        if (!on && timer) { clearInterval(timer); timer = undefined; }
+      };
+      const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => { seen = entries.at(-1).isIntersecting; update(); }) : undefined;
+      observer?.observe(canvas.current);
+      document.addEventListener("visibilitychange", update);
+      update();
+      return () => { clearInterval(timer); observer?.disconnect(); document.removeEventListener("visibilitychange", update); };
     }, [reduced, every]);
   }
-  function Park({ w, tall, over, rain, hour, near, scale, reduced }) {
-    const canvas = React.useRef(null);
-    useFrames((ms) => { const context = canvas.current?.getContext("2d"); if (context) drawPark(context, sceneFor({ w, tall, over, rain, hour, near }), ms); }, reduced);
-    return h("canvas", { ref: canvas, width: w, height: tall, className: "po-view", style: { width: `${(w * scale) / 2}px`, height: `${(tall * scale) / 2}px` } });
+  // The first `value` that is `ready`, then each later one once it has stood for SETTLE_MS: while the
+  // window is dragged the old picture stretches, and the scene is built once at the end.
+  function useSettled(value, ready) {
+    const [held, setHeld] = React.useState();
+    React.useLayoutEffect(() => {
+      if (!ready || value === held) return undefined;
+      if (!held) { setHeld(value); return undefined; }
+      const timer = setTimeout(() => setHeld(value), SETTLE_MS);
+      return () => clearTimeout(timer);
+    }, [value, ready, held]);
+    return held;
+  }
+  // `view` is the scene that is drawn, `live` the size it has to fill. The glass never moves, so it
+  // has a canvas of its own.
+  function Park({ view, live, scale, reduced }) {
+    const park = React.useRef(null), glass = React.useRef(null);
+    useFrames(park, (ms) => drawPark(park.current.getContext("2d"), sceneFor(view), ms), [view], reduced);
+    React.useLayoutEffect(() => { sceneFor(view).glass.paint(glass.current.getContext("2d")); }, [view]);
+    const size = { width: view.w, height: view.tall, className: "po-view", style: { width: `${(live.w * scale) / 2}px`, height: `${(live.tall * scale) / 2}px` } };
+    return h(React.Fragment, null, h("canvas", { ref: park, ...size }), h("canvas", { ref: glass, ...size }));
   }
   // The floor, the panes' light and the shadows of all that stands on it, measured from the room.
   const LIGHT_HIGH = 84;
-  function Ground({ room, view, scale, reduced, stamp }) {
-    const stone = React.useRef(null), light = React.useRef(null), shadows = React.useRef(null);
+  const STANDING = ".po-desk .po-stationWrap, .po-side, .po-band > .po-art, .po-lart, .po-seats > .po-art, .po-person:not([data-away], [data-away] *, .po-walker *)";
+  function Ground({ room, view, live, scale, reduced }) {
+    const stone = React.useRef(null), light = React.useRef(null), shadows = React.useRef(null), drawn = React.useRef("");
     const [high, setHigh] = React.useState(0);
-    React.useLayoutEffect(() => { const measured = Math.ceil(((room.current?.clientHeight ?? 0) / scale) * 2); if (measured && measured !== high) setHigh(measured); });
-    React.useLayoutEffect(() => {
-      if (!high || !room.current) return;
-      const scene = sceneFor(view), box = room.current.getBoundingClientRect(), to = 2 / scale, lamp = (node) => node.getAttribute("data-kind") === "lamp";
-      const things = [...room.current.querySelectorAll(".po-desk .po-stationWrap, .po-side, .po-band > .po-art, .po-lart, .po-seats > .po-art, .po-person")].map((node) => { const r = node.getBoundingClientRect(); return { x: (r.left - box.left) * to, y: Math.round((r.bottom - box.top) * to) - (node.matches(".po-stationWrap") ? 6 : 1), wide: r.width * to, lamp: lamp(node) || node.matches(".po-stationWrap") }; });
-      drawStone(stone.current.getContext("2d"), view.w, high, view.tall, scene.light);
-      drawShadows(shadows.current.getContext("2d"), view.w, high, things, scene.light);
-    }, [high, stamp, view]);
-    useFrames((ms) => { const context = light.current?.getContext("2d"); if (context && high) drawFloorLight(context, sceneFor(view), ms, LIGHT_HIGH); }, reduced, 200);
-    const size = (tall, top = 0) => ({ top: `${(top * scale) / 2}px`, width: `${(view.w * scale) / 2}px`, height: `${(tall * scale) / 2}px` });
+    const settled = view === live;
+    React.useLayoutEffect(() => { const measured = Math.ceil(((room.current?.clientHeight ?? 0) / scale) * 2); if (settled && measured && measured !== high) setHigh(measured); });
+    React.useLayoutEffect(() => { if (high) drawStone(stone.current.getContext("2d"), view.w, high, view.tall, sceneFor(view).light); }, [high, view]);
+    // Everything that stands is measured on each render, and the shadows are drawn again when any of it moved.
+    const measure = () => {
+      if (!high || !settled || !room.current) return;
+      const box = room.current.getBoundingClientRect(), to = 2 / scale;
+      const things = [...room.current.querySelectorAll(STANDING)].map((node) => { const r = node.getBoundingClientRect(), desk = node.matches(".po-stationWrap"); return { x: Math.round((r.left - box.left) * to), y: Math.round((r.bottom - box.top) * to) - (desk ? 6 : 1), wide: Math.round(r.width * to), lamp: desk || node.getAttribute("data-kind") === "lamp" }; });
+      const { light: sun } = sceneFor(view), key = JSON.stringify([view.w, high, sun.key, things]);
+      if (key === drawn.current) return;
+      drawn.current = key;
+      drawShadows(shadows.current.getContext("2d"), view.w, high, things, sun);
+    };
+    const latest = React.useRef(measure);
+    latest.current = measure;
+    React.useLayoutEffect(measure);
+    // The floor slides aside for the panel: its shadows follow when it stops.
+    React.useEffect(() => {
+      const element = room.current, stopped = (event) => { if (event.target.classList?.contains("po-floor")) latest.current(); };
+      element?.addEventListener("transitionend", stopped);
+      return () => element?.removeEventListener("transitionend", stopped);
+    }, []);
+    useFrames(light, (ms) => drawFloorLight(light.current.getContext("2d"), sceneFor(view), ms, LIGHT_HIGH), [view], reduced, 200);
+    const size = (tall, top = 0) => ({ top: `${(top * scale) / 2}px`, width: `${(live.w * scale) / 2}px`, height: `${(tall * scale) / 2}px` });
     return h("div", { className: "po-ground", "aria-hidden": true },
       h("canvas", { ref: stone, width: view.w, height: high || 1, style: size(high) }),
-      h("canvas", { ref: light, width: view.w, height: LIGHT_HIGH, style: size(LIGHT_HIGH, view.tall) }),
+      h("canvas", { ref: light, width: view.w, height: LIGHT_HIGH, style: size(LIGHT_HIGH, live.tall) }),
       h("canvas", { ref: shadows, width: view.w, height: high || 1, style: size(high) }));
   }
   // A pixel-art SVG as an image: cached markup, so a re-render each second
@@ -3693,34 +3738,49 @@ const CLOTH = new Set([ROOM_ART.sofa, ROOM_ART.sofa2, ROOM_ART.sofaHi, ROOM_ART.
 // Redraws a piece at half pixels: grain on wood, weave on cloth, a dark outline, then the room's light.
 // Out come one path per colour, so a desk stays a few dozen kilobytes.
 function halfPixels(markup, width, height, line) {
-  const w = Math.round(width * 2), h = Math.round(height * 2), cells = new Array(w * h);
-  let moves = "", ox = 0, oy = 0;
-  for (const [tag, group, open, x, y, rw, rh, fill, extra, end] of markup.matchAll(/<g transform="translate\(([^)]*)\)">|(<\/g>)|<rect x="([^"]*)" y="([^"]*)" width="([^"]*)" height="([^"]*)" fill="([^"]*)"([^>]*?)(\/>|>.*?<\/rect>)/g)) {
+  const w = Math.round(width * 2), h = Math.round(height * 2), size = w * h;
+  // A cell's colour, its alpha (0: empty), how warm lamplight makes it, and whether it glows by itself.
+  const cells = new Float64Array(size * 3), alphas = new Float64Array(size), warm = new Float64Array(size), selves = new Uint8Array(size);
+  let ox = 0, oy = 0;
+  for (const [, group, open, x, y, rw, rh, fill, extra] of markup.matchAll(/<g transform="translate\(([^)]*)\)">|(<\/g>)|<rect x="([^"]*)" y="([^"]*)" width="([^"]*)" height="([^"]*)" fill="([^"]*)"([^>]*?)\/>/g)) {
     if (group !== undefined) { [ox, oy] = group.split(" ").map(Number); continue; }
     if (open) { ox = oy = 0; continue; }
-    if (end !== "/>") { moves += tag; continue; }
     const alpha = Number(/ opacity="([^"]*)"/.exec(extra)?.[1] ?? 1), c = rgb(fill), self = SELF.has(fill), kind = WOOD.has(fill) ? 1 : CLOTH.has(fill) ? 2 : 0;
     const x0 = Math.max(0, Math.round((+x + ox) * 2)), y0 = Math.max(0, Math.round((+y + oy) * 2)), x1 = Math.min(w, Math.round((+x + +rw + ox) * 2)), y1 = Math.min(h, Math.round((+y + +rh + oy) * 2));
     for (let py = y0; py < y1; py++) for (let px = x0; px < x1; px++) {
-      const at = py * w + px, under = cells[at];
+      const at = py * w + px, to = at * 3;
       if (alpha >= 1) {
         const f = kind === 1 ? (noise2((px + py * 5) >> 4, py) > 0.72 ? 0.9 : noise2((px + 40) >> 3, py + 60) > 0.86 ? 1.07 : 1) : kind === 2 ? 1 - 0.07 * ((px + py) & 1) * (noise2(px >> 1, py >> 1) > 0.4 ? 1 : 0) : 1;
-        cells[at] = { c: f === 1 ? c : c.map((v) => Math.min(255, v * f)), a: 1, self };
-      } else if (!under) cells[at] = { c, a: alpha, self };
-      else cells[at] = { c: blend(under.c, c, alpha), a: Math.max(under.a, alpha), self: under.self, warm: self && alpha > 0.1 ? alpha : under.warm };
+        for (let k = 0; k < 3; k++) cells[to + k] = Math.min(255, c[k] * f);
+        alphas[at] = 1; warm[at] = 0; selves[at] = self ? 1 : 0;
+      } else if (!alphas[at]) { for (let k = 0; k < 3; k++) cells[to + k] = c[k]; alphas[at] = alpha; selves[at] = self ? 1 : 0; }
+      else { for (let k = 0; k < 3; k++) cells[to + k] += (c[k] - cells[to + k]) * alpha; alphas[at] = Math.max(alphas[at], alpha); if (self && alpha > 0.1) warm[at] = alpha; }
     }
   }
-  const solid = (px, py) => px >= 0 && py >= 0 && px < w && py < h && cells[py * w + px]?.a === 1;
-  const paths = new Map();
+  const solid = (px, py) => px >= 0 && py >= 0 && px < w && py < h && alphas[py * w + px] === 1;
+  const by = roomLight.by, edge = [22, 17, 20];
+  // Red, green and blue in steps of three, then the alpha (256: opaque), as one number; -1 for an empty cell.
   const colour = (px, py) => {
-    const cell = cells[py * w + px]; if (!cell) return "";
-    let { c } = cell;
-    if (line && cell.a === 1 && !cell.self && (!solid(px - 1, py) || !solid(px + 1, py) || !solid(px, py - 1) || !solid(px, py + 1))) c = blend(c, [22, 17, 20], 0.68);
-    if (!cell.self) c = c.map((v, k) => v * (cell.warm ? roomLight.by[k] + (1 - roomLight.by[k]) * Math.min(1, cell.warm * 2.4) : roomLight.by[k]));
-    return `${c.map((v) => (Math.min(255, Math.round(v / 3) * 3) | 0).toString(16).padStart(2, "0")).join("")}${cell.a < 1 ? Math.round(cell.a * 255).toString(16).padStart(2, "0") : ""}`;
+    const at = py * w + px, alpha = alphas[at]; if (!alpha) return -1;
+    const self = selves[at], outline = line && alpha === 1 && !self && (!solid(px - 1, py) || !solid(px + 1, py) || !solid(px, py - 1) || !solid(px, py + 1));
+    let out = 0;
+    for (let k = 0; k < 3; k++) {
+      let v = cells[at * 3 + k];
+      if (outline) v += (edge[k] - v) * 0.68;
+      if (!self) v *= warm[at] ? by[k] + (1 - by[k]) * Math.min(1, warm[at] * 2.4) : by[k];
+      out = out * 256 + Math.min(255, Math.round(v / 3) * 3);
+    }
+    return out * 512 + (alpha < 1 ? Math.round(alpha * 255) : 256);
   };
-  for (let py = 0; py < h; py++) for (let px = 0; px < w; ) { const fill = colour(px, py); let end = px + 1; while (end < w && colour(end, py) === fill) end++; if (fill) paths.set(fill, `${paths.get(fill) ?? ""}M${px} ${py}h${end - px}v1h${px - end}z`); px = end; }
-  return `<g transform="scale(.5)">${[...paths].map(([fill, d]) => `<path fill="#${fill}" d="${d}"/>`).join("")}</g>${moves}`;
+  const hex = (value, wide) => value.toString(16).padStart(wide, "0");
+  const paths = new Map();
+  for (let py = 0; py < h; py++) for (let px = 0, next = colour(0, py); px < w; ) {
+    const fill = next; let end = px + 1;
+    while (end < w && (next = colour(end, py)) === fill) end++;
+    if (fill >= 0) paths.set(fill, `${paths.get(fill) ?? ""}M${px} ${py}h${end - px}v1h${px - end}z`);
+    px = end;
+  }
+  return `<g transform="scale(.5)">${[...paths].map(([fill, d]) => `<path fill="#${hex(Math.floor(fill / 512), 6)}${fill % 512 < 256 ? hex(fill % 512, 2) : ""}" d="${d}"/>`).join("")}</g>`;
 }
 const IN_ROOM = /^(desk:(?!.*:bare)|person:(?!head)|seating|lounge|front|coffee|stand)/;
 // SVG markup as a data URL, cached by key.
@@ -3866,6 +3926,7 @@ function seatingArt(dark, kind) {
 const LINE = "#2b1c14";
 const DESK_W = 72;
 const DESK_H = 46;
+const DESK_TOP = 25;
 const MONITOR_W = 20;
 const deskWidth = (extra, seat = DESK_W) => seat + MONITOR_W * extra;
 const SEAT_MAX = 144;
@@ -3900,7 +3961,7 @@ function deskArt({ state, dark, look, pronoun, pose, extra = 0, helpers = 0, bar
     if (!split && !SCREENS[state])
       // Off: a sheen across the glass.
       for (let step = 0; step < 14; step++) out += rect(mx + mw - 20 - step, 3 + step, 5, 1, "#ffffff", ' opacity=".06"') + rect(mx + mw - 12 - step, 3 + step, 2, 1, "#ffffff", ' opacity=".06"');
-    const top = 25;
+    const top = DESK_TOP;
     const desk = seat - 4 + MONITOR_W * extra;
     // Oak: the top with its bright back edge, the front between two pedestals of drawers.
     out = rect(1, top - 2, desk + 2, 1, A.deskHi) + out;
@@ -3933,9 +3994,6 @@ function deskArt({ state, dark, look, pronoun, pose, extra = 0, helpers = 0, bar
     if (look.prop === "mug") {
       const x = seat - 9;
       out += rect(x, top, 4, 3, "#e8693c") + rect(x, top, 4, 1, "#7a3517") + rect(x + 4, top + 1, 1, 1, "#e8693c");
-      if (!prefersReducedMotion())
-        for (const [sx, delay] of [[1, 0], [2, 1.1]])
-          out += `<rect x="${x + sx}" y="${top - 1}" width="1" height="2" fill="#ffffff" opacity=".5"><animate attributeName="y" values="${top - 1};${top - 7}" dur="2.4s" begin="${delay}s" repeatCount="indefinite"/><animate attributeName="opacity" values=".6;0" dur="2.4s" begin="${delay}s" repeatCount="indefinite"/></rect>`;
     }
     const cx = 27 + o;
     const chair = () =>
@@ -4006,7 +4064,8 @@ const standArt = (kind) =>
   });
 // The sky for the day, the same in every window until the day changes. Not the real weather.
 const skyOf = (_dark, now) => { const day = Math.floor((now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000); return day % 3 === 1 ? "rain" : "clear"; };
-// The lit sign and the clock that hang before the glass.
+// The lit sign's letters, and the sign and clock they hang on, before the glass.
+const signLetters = (w, tall, signs) => svgArt(`letters:${w}:${tall}:${signs}`, w, tall, () => letters("BUZZ", 13, 8, "#6fe3ff") + (signs === "lobby" ? letters("LOBBY", w - 43, 8, "#ffcf5e") : ""));
 function parkArt(w, tall, now, signs) {
   const at = new Date(now);
   return svgArt(`park:${w}:${tall}:${signs}:${at.getHours() * 60 + at.getMinutes()}`, w, tall, () => {
@@ -4019,6 +4078,7 @@ function parkArt(w, tall, now, signs) {
 // Drawn on a canvas at the office's art pixel, ten frames a second: sky and sun, hills, a pond, a lawn
 // and five kinds of tree. A gust crosses from left to right; trees, grass, leaves and rain follow it.
 const PARK_FPS = 10;
+const SETTLE_MS = 150;
 const GUST_MS = 7000;
 const noise2 = (x, y) => { let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
 const softNoise = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy, a = noise2(ix, iy), b = noise2(ix + 1, iy), c = noise2(ix, iy + 1), d = noise2(ix + 1, iy + 1); return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy; };
@@ -4036,14 +4096,13 @@ class Pixels {
     for (let k = 0; k < 3; k++) d[at + k] += (c[k] - d[at + k]) * alpha;
     d[at + 3] = Math.max(d[at + 3], 255 * alpha);
   }
-  canvas(shift) {
-    const out = document.createElement("canvas"); out.width = this.w; out.height = this.h;
-    const context = out.getContext("2d");
-    if (!shift) { context.putImageData(new ImageData(this.data, this.w, this.h), 0, 0); return out; }
-    const moved = new Pixels(this.w, this.h);
-    for (let y = 0; y < this.h; y++) { const by = shift(y); for (let x = 0; x < this.w; x++) { const from = x - by; if (from < 0 || from >= this.w) continue; const a = (y * this.w + from) * 4, b = (y * this.w + x) * 4; for (let k = 0; k < 4; k++) moved.data[b + k] = this.data[a + k]; } }
-    return moved.canvas();
+  // The pixels that are painted: where, and their colour as one number.
+  dots() {
+    const all = new Uint32Array(this.data.buffer), at = [];
+    for (let k = 0; k < all.length; k++) if (all[k]) at.push(k);
+    return { x: Int16Array.from(at, (k) => k % this.w), y: Int16Array.from(at, (k) => Math.floor(k / this.w)), c: Uint32Array.from(at, (k) => all[k]) };
   }
+  paint(context) { context.putImageData(new ImageData(this.data, this.w, this.h), 0, 0); }
 }
 // Leaves in five tones, from the shade to the sun.
 const LEAVES = {
@@ -4098,8 +4157,9 @@ function growTree(kind, high, seed, sun, tint) {
     }
     return px;
   });
-  // Seven bends, from a little back to hard over; the top moves most.
-  return { w, h, cx, high, frames: phases.map((px) => Array.from({ length: 7 }, (_, k) => px.canvas((y) => Math.round((k - 1) * Math.pow(clamp((h - 1 - y) / high), 1.7) * Math.max(0.6, high / 27))))) };
+  // Seven bends, from a little back to hard over: how far each row moves, the top most.
+  const bends = Array.from({ length: 7 }, (_, k) => Int16Array.from({ length: h }, (_, y) => Math.round((k - 1) * Math.pow(clamp((h - 1 - y) / high), 1.7) * Math.max(0.6, high / 27))));
+  return { h, cx, high, phases: phases.map((px) => px.dots()), bends };
 }
 // How hard it blows at x, 0 to 1.2: a front that arrives fast, eases off and springs back a little.
 function windAt(at, wide, ms, rain) {
@@ -4182,7 +4242,7 @@ function parkScene({ w, tall, over, rain, hour, near }) {
   for (let k = 0; k < w / 7; k++) { const x = Math.floor(noise2(k, 51) * w), y = ground + 16 + Math.floor(noise2(k, 52) * (tall - ground - 26)); if (wet(x, y) > 1.4) { const c = tint(0.05)(rgb(["#e9e6da", "#e5c763", "#d98a9c", "#a593cf"][k % 4])); back.put(x, y, c); if (k % 3 === 0) back.put(x + 1, y, c); } }
   const lamps = night > 0.25 ? Array.from({ length: Math.round(w / 74) }, (_, k) => 30 + k * 74) : [];
   for (const x of lamps) { const y = ground + 13; for (let dy = -20; dy < 24; dy++) for (let dx = -22; dx <= 22; dx++) { const d = Math.hypot(dx, dy * 1.15) / 22; if (d < 1 && (1 - d) * 0.9 > ordered(x + dx, y + dy) * 0.6) back.put(x + dx, y + dy, rgb("#ffbf62"), (0.3 * (1 - d) + 0.05) * night); } }
-  const shafts = [0, 1].map((phase) => { const px = new Pixels(w, tall); if (!up || rain) return px.canvas(); for (let y = 6; y < tall; y++) for (let x = 0; x < w; x++) { const d = Math.hypot(x - sx, y - sy); if (d > 210) continue; const a = Math.atan2(y - sy, x - sx), ray = Math.sin(a * 11 + phase * 1.7) + Math.sin(a * 23 + 2 + phase * 3), force = clamp((ray - 0.35) * 0.9) * clamp(1 - d / 210) * 0.34 + Math.exp(-d / 26) * 0.3, step = Math.floor(force * 10 + ordered(x, y) * 0.9) / 10; if (step > 0 && d > R) px.put(x, y, blend(rgb("#fff8de"), rgb("#ffcf8c"), low), clamp(step, 0, 0.55)); } return px.canvas(); });
+  const shafts = [0, 1].map((phase) => { const px = new Pixels(w, tall); if (!up || rain) return px.dots(); for (let y = 6; y < tall; y++) for (let x = 0; x < w; x++) { const d = Math.hypot(x - sx, y - sy); if (d > 210) continue; const a = Math.atan2(y - sy, x - sx), ray = Math.sin(a * 11 + phase * 1.7) + Math.sin(a * 23 + 2 + phase * 3), force = clamp((ray - 0.35) * 0.9) * clamp(1 - d / 210) * 0.34 + Math.exp(-d / 26) * 0.3, step = Math.floor(force * 10 + ordered(x, y) * 0.9) / 10; if (step > 0 && d > R) px.put(x, y, blend(rgb("#fff8de"), rgb("#ffcf8c"), low), clamp(step, 0, 0.55)); } return px.dots(); });
   // The glass: a thin veil, two shines a pane, and thick dark frames lit along one edge.
   const glass = new Pixels(w, tall), F = (hex) => lit(rgb(hex), light), post = F("#2a2d36"), edge = F("#444956"), shadow = F("#171920");
   const panes = Math.max(2, Math.round(w / 72));
@@ -4194,36 +4254,62 @@ function parkScene({ w, tall, over, rain, hour, near }) {
   const puffs = Array.from({ length: Math.ceil(w / 120) + 1 }, (_, k) => {
     const wide = 44 + Math.floor(noise2(k, 71) * 34), px = new Pixels(wide + 8, 24), base = [blend(sky[1], sky[2], 0.5), blend(sky[2], [255, 255, 255], 0.35), blend(sky[4], [255, 255, 255], 0.6)].map((c, n) => (rain ? blend(c, sky[n], 0.8) : dark ? blend(sky[n + 1], [120, 130, 170], 0.12) : c));
     for (let n = 0; n < 8; n++) { const r = 4.6 + noise2(k * 9 + n, 72) * 5, cx = 9 + (n * (wide - 12)) / 7, cy = 17 - (n > 1 && n < 6 ? 5 * noise2(k + n, 76) + 1 : 0); for (let y = 0; y < 20; y++) for (let x = 0; x < wide + 8; x++) { const d = Math.hypot(x - cx, (y - cy) * 1.15); if (d < r) px.put(x, y, base[y > 16 ? 0 : (cy - y) / r > ordered(x, y) * 0.55 - 0.05 ? 2 : 1]); } }
-    return { at: k * 120 + noise2(k, 73) * 50, y: 7 + Math.floor(noise2(k, 74) * Math.max(4, ground - 44)), speed: 1.6 + noise2(k, 75), art: px.canvas() };
+    return { at: k * 120 + noise2(k, 73) * 50, y: 7 + Math.floor(noise2(k, 74) * Math.max(4, ground - 44)), speed: 1.6 + noise2(k, 75), art: px.dots() };
   });
-  const tufts = Array.from({ length: Math.round((w * (tall - ground)) / 26) }, (_, k) => { const x = Math.floor(noise2(k, 41) * w), y = ground + 5 + Math.floor(noise2(k, 42) * (tall - ground - 16)); return { x, y, tones: deepTones[zone(y)].map((c) => css(c)), tone: noise2(k, 43) > 0.55 ? 3 : 1, high: y > ground + 40 ? 4 : y > ground + 20 ? 3 : 1 }; }).filter(({ x, y }) => wet(x, y) > 1.3 && (y < way(x) - 1 || y > way(x) + 9));
-  return { w, tall, ground, dark, rain, low, light, pond, sky, back: back.canvas(), trees: trees.sort((a, b) => a.base - b.base), shafts, glass: glass.canvas(), puffs, tufts, lamps, panes, leaves: ["#d08a45", "#b9a24e", "#c96a3a", "#d79aa4"].map((hex) => css(tint(0.05)(rgb(hex)))) };
+  const tufts = Array.from({ length: Math.round((w * (tall - ground)) / 26) }, (_, k) => { const x = Math.floor(noise2(k, 41) * w), y = ground + 5 + Math.floor(noise2(k, 42) * (tall - ground - 16)); return { x, y, blowAt: x + (y - ground) * 0.6, tones: deepTones[zone(y)].map((c) => packed(c)), tone: noise2(k, 43) > 0.55 ? 3 : 1, high: y > ground + 40 ? 4 : y > ground + 20 ? 3 : 1 }; }).filter(({ x, y }) => wet(x, y) > 1.3 && (y < way(x) - 1 || y > way(x) + 9));
+  // Back to front: the grass behind each tree, then the tree.
+  trees.sort((a, b) => a.base - b.base);
+  const layers = []; let done = 0;
+  for (const tree of trees) { layers.push({ tufts: tufts.filter(({ y }) => y >= done && y < tree.base), tree }); done = Math.max(done, tree.base); }
+  layers.push({ tufts: tufts.filter(({ y }) => y >= done) });
+  const frame = new ImageData(w, tall);
+  return { w, tall, ground, dark, rain, low, light, pond, sky, back: new Uint32Array(back.data.buffer), frame, out: new Uint32Array(frame.data.buffer), layers, shafts, glass, puffs, lamps, panes, leaves: ["#d08a45", "#b9a24e", "#c96a3a", "#d79aa4"].map((hex) => packed(tint(0.05)(rgb(hex)))) };
 }
-const css = (c, alpha = 1) => `rgba(${c.map(Math.round).join(",")},${alpha})`;
+// A colour as the one number a pixel of image data holds.
+const packed = (c) => { const [r, g, b] = c.map((v) => clamp(Math.round(v), 0, 255)); return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0; };
+// `c` laid over the opaque `under`; `a` runs to 256.
+const mixed = (under, c, a) => {
+  const b = 256 - a;
+  return 0xff000000 | (((Math.imul(c & 0xff00ff, a) + Math.imul(under & 0xff00ff, b)) >>> 8) & 0xff00ff) | (((Math.imul(c & 0xff00, a) + Math.imul(under & 0xff00, b)) >>> 8) & 0xff00);
+};
+const INK = packed([21, 24, 42]), LAMP = packed([255, 227, 163]), GLINT = packed([255, 200, 120]), DROP = packed([205, 222, 245]);
+// One frame of the park. It is mixed in memory and handed to the canvas once: thousands of small
+// canvas calls a frame cost several times as much.
 function drawPark(context, scene, ms) {
-  const { w, tall, ground, dark, rain, pond, light } = scene;
-  const wind = (x) => windAt(x, w, ms, rain), beat = Math.floor(ms / 100);
-  context.globalAlpha = 1;
-  context.drawImage(scene.back, 0, 0);
-  context.save(); context.beginPath(); context.rect(0, 6, w, ground - 22); context.clip();
-  context.globalAlpha = dark ? 0.6 : 0.9;
-  for (const puff of scene.puffs) context.drawImage(puff.art, Math.round((puff.at + (ms / 1000) * puff.speed) % (w + 100)) - 80, puff.y);
-  context.restore(); context.globalAlpha = 1;
-  for (let k = 0; k < 26; k++) { const y = pond.y - 4 + (k % 9), x = pond.x + (noise2(k, 81) - 0.5) * 1.4 * pond.rx; if (Math.sin(beat / 4 + k * 2.1 + wind(x)) > 0.25) { context.fillStyle = dark ? "rgba(255,200,120,.35)" : css(scene.sky[4], 0.8); context.fillRect(Math.round(x + wind(x) * 4), Math.round(y), 3 + (k % 4), 1); } }
-  const grass = (from, to) => { for (const { x, y, tones, tone, high } of scene.tufts) if (y >= from && y < to) { const blow = wind(x + (y - ground) * 0.6), lean = blow > 0.75 ? 2 : blow > 0.34 ? 1 : 0; context.fillStyle = tones[blow > 0.62 ? 4 : tone]; context.fillRect(x, y - 1, 1, 2); for (let k = 1; k <= high; k++) context.fillRect(x + Math.round((lean * k) / high), y - 1 - k, 1, 1); if (high > 2) context.fillRect(x - 1 + lean, y - 2, 1, 1); } };
-  let done = 0;
-  for (const { x, base, tree } of scene.trees) {
-    grass(done, base); done = Math.max(done, base);
-    const blow = wind(x), bend = clamp(Math.round(blow * 4.4) + 1, 0, 6), phase = blow > 0.3 ? beat % 2 : Math.floor(beat / 5 + x) % 2;
-    context.drawImage(tree.frames[phase][bend], x - tree.cx, base - tree.h + 1);
+  const { w, tall, ground, dark, rain, pond, light, out } = scene;
+  const beat = Math.floor(ms / 100), turn = (ms % GUST_MS) / GUST_MS;
+  const winds = Float32Array.from({ length: w + Math.ceil(tall * 0.6) + 1 }, (_, x) => windAt(x, w, ms, rain)), wind = (x) => winds[clamp(Math.round(x), 0, winds.length - 1)];
+  const dot = (x, y, c) => { if (x >= 0 && x < w && y >= 0 && y < tall) out[y * w + x] = c; };
+  const box = (x, y, wide, high, c, a = 256) => { for (let py = Math.max(0, y); py < Math.min(tall, y + high); py++) for (let px = Math.max(0, x); px < Math.min(w, x + wide); px++) out[py * w + px] = a === 256 ? c : mixed(out[py * w + px], c, a); };
+  out.set(scene.back);
+  const veil = dark ? 154 : 230;
+  for (const { art, at, speed, y } of scene.puffs) {
+    const left = Math.round((at + (ms / 1000) * speed) % (w + 100)) - 80;
+    for (let k = 0; k < art.c.length; k++) { const px = left + art.x[k], py = y + art.y[k]; if (px >= 0 && px < w && py >= 6 && py < ground - 16) out[py * w + px] = mixed(out[py * w + px], art.c[k], veil); }
   }
-  grass(done, tall);
-  for (const x of scene.lamps) { context.fillStyle = "#15182a"; context.fillRect(x, ground + 12, 1, 17); context.fillRect(x - 1, ground + 28, 3, 1); context.fillStyle = "#ffe3a3"; context.fillRect(x - 1, ground + 8, 3, 4); context.fillStyle = "#15182a"; context.fillRect(x - 2, ground + 7, 5, 1); }
-  const turn = (ms % GUST_MS) / GUST_MS, front = (turn * (w / 2 + 190) - 40) * 2;
-  for (let k = 0; k < 22; k++) { const x = front - 8 - noise2(k, 91) * 130 + 12 * Math.sin(turn * 21 + k), y = 16 + noise2(k, 92) * (ground + 22) + 9 * Math.sin(turn * 26 + k * 1.7) + turn * 10, flat = (beat + k) % 3; context.fillStyle = scene.leaves[k % 4]; context.fillRect(Math.round(x), Math.round(y), flat ? 3 : 2, flat ? 1 : 2); }
-  if (!rain && light.up) { const swell = 0.5 + 0.5 * Math.sin(2 * Math.PI * turn); context.globalAlpha = 0.55 + 0.35 * swell; context.drawImage(scene.shafts[0], 0, 0); context.globalAlpha = 0.9 - 0.35 * swell; context.drawImage(scene.shafts[1], 0, 0); context.globalAlpha = 1; }
-  if (rain) for (let k = 0; k < w * 0.5; k++) { const speed = 10 + (k % 4), y = ((noise2(k, 95) * (tall + 30) + beat * speed) % (tall + 30)) - 15, lean = wind((k * 37) % w) > 0.5 ? 2 : 1, x = Math.floor(noise2(k, 96) * (w + 40)) - 20 + Math.floor((y * lean) / 5); context.fillStyle = `rgba(205,222,245,${0.14 + 0.07 * (k % 3)})`; context.fillRect(Math.round(x), Math.round(y), 1, 4); context.fillRect(Math.round(x) + 1, Math.round(y) + 4, 1, 3); }
-  context.drawImage(scene.glass, 0, 0);
+  const glint = dark ? GLINT : packed(scene.sky[4]);
+  for (let k = 0; k < 26; k++) { const x = pond.x + (noise2(k, 81) - 0.5) * 1.4 * pond.rx, blow = wind(x); if (Math.sin(beat / 4 + k * 2.1 + blow) > 0.25) box(Math.round(x + blow * 4), Math.round(pond.y - 4 + (k % 9)), 3 + (k % 4), 1, glint, dark ? 90 : 205); }
+  for (const { tufts, tree: one } of scene.layers) {
+    for (const { x, y, blowAt, tones, tone, high } of tufts) {
+      const blow = wind(blowAt), lean = blow > 0.75 ? 2 : blow > 0.34 ? 1 : 0, c = tones[blow > 0.62 ? 4 : tone];
+      dot(x, y - 1, c); dot(x, y, c);
+      for (let k = 1; k <= high; k++) dot(x + Math.round((lean * k) / high), y - 1 - k, c);
+      if (high > 2) dot(x - 1 + lean, y - 2, c);
+    }
+    if (!one) continue;
+    const { x, base, tree } = one, blow = wind(x), bend = tree.bends[clamp(Math.round(blow * 4.4) + 1, 0, 6)], art = tree.phases[blow > 0.3 ? beat % 2 : Math.floor(beat / 5 + x) % 2];
+    const left = x - tree.cx, top = base - tree.h + 1;
+    for (let k = 0; k < art.c.length; k++) dot(left + art.x[k] + bend[art.y[k]], top + art.y[k], art.c[k]);
+  }
+  for (const x of scene.lamps) { box(x, ground + 12, 1, 17, INK); box(x - 1, ground + 28, 3, 1, INK); box(x - 1, ground + 8, 3, 4, LAMP); box(x - 2, ground + 7, 5, 1, INK); }
+  const front = (turn * (w / 2 + 190) - 40) * 2;
+  for (let k = 0; k < 22; k++) { const x = front - 8 - noise2(k, 91) * 130 + 12 * Math.sin(turn * 21 + k), y = 16 + noise2(k, 92) * (ground + 22) + 9 * Math.sin(turn * 26 + k * 1.7) + turn * 10, flat = (beat + k) % 3; box(Math.round(x), Math.round(y), flat ? 3 : 2, flat ? 1 : 2, scene.leaves[k % 4]); }
+  if (!rain && light.up) {
+    const swell = 0.5 + 0.5 * Math.sin(2 * Math.PI * turn);
+    scene.shafts.forEach(({ x, y, c }, n) => { const force = n ? 0.9 - 0.35 * swell : 0.55 + 0.35 * swell; for (let k = 0; k < c.length; k++) { const at = y[k] * w + x[k]; out[at] = mixed(out[at], c[k], Math.round((c[k] >>> 24) * force)); } });
+  }
+  if (rain) for (let k = 0; k < w * 0.5; k++) { const speed = 10 + (k % 4), y = ((noise2(k, 95) * (tall + 30) + beat * speed) % (tall + 30)) - 15, lean = wind((k * 37) % w) > 0.5 ? 2 : 1, x = Math.floor(noise2(k, 96) * (w + 40)) - 20 + Math.floor((y * lean) / 5), a = Math.round((0.14 + 0.07 * (k % 3)) * 256); box(x, Math.round(y), 1, 4, DROP, a); box(x + 1, Math.round(y) + 4, 1, 3, DROP, a); }
+  context.putImageData(scene.frame, 0, 0);
 }
 // ---- The floor ------------------------------------------------------------------
 // Warm grey stone, brightest under the glass and darker towards us; every tile a shade of its own.
@@ -4250,19 +4336,33 @@ function drawShadows(context, w, h, things, light) {
   context.putImageData(new ImageData(px.data, w, h), 0, 0);
 }
 // The panes' light on the floor: it leans away from the sun, and the leaves' shadows move in it.
-function drawFloorLight(context, scene, ms, high) {
-  const { w, rain, panes, light } = scene, { up, low, night, slant } = light;
-  const image = context.createImageData(w, high), d = image.data, pane = w / panes;
-  const c = up ? blend([255, 246, 222], [255, 190, 120], low) : [150, 172, 225], force = (rain ? 0.16 : up ? 0.56 + 0.06 * low : 0.09) * (up ? 1 - night * 0.7 : 1);
+// A pixel is one of two colours, by whether a leaf shades it; that depends only on how far the
+// leaves sway (-3 to 12), so each answer is worked out once and kept as a bit.
+const SWAYS = 16;
+function floorLight(scene, high) {
+  const { w, rain, panes, light } = scene, { up, low, night, slant } = light, pane = w / panes;
+  const c = packed(up ? blend([255, 246, 222], [255, 190, 120], low) : [150, 172, 225]) & 0xffffff, force = (rain ? 0.16 : up ? 0.56 + 0.06 * low : 0.09) * (up ? 1 - night * 0.7 : 1);
+  const image = new ImageData(w, high), out = new Uint32Array(image.data.buffer), at = [], tones = [];
+  const tone = (a, x, y) => { const step = Math.floor(a * 9 + ordered(x, y) * 0.95) / 9; return step > 0 ? ((Math.round(255 * Math.min(0.8, step)) << 24) | c) >>> 0 : 0; };
   for (let y = 0; y < high; y++) for (let x = 0; x < w; x++) {
-    const at = (y * w + x) * 4;
-    if (y < 5) { d[at] = 12; d[at + 1] = 14; d[at + 2] = 24; d[at + 3] = 105 - y * 18; continue; }
+    if (y < 5) { out[y * w + x] = (((105 - y * 18) << 24) | (24 << 16) | (14 << 8) | 12) >>> 0; continue; }
     const from = x - slant * y, inPane = ((from % pane) + pane) % pane;
     // The band under the glass, then the panes themselves.
-    let a = force * 0.55 * clamp(1 - y / 26) + (inPane > 4 && inPane < pane - 4 ? force * clamp(1.15 - y / high) : 0);
-    if (a && up && !rain) { const sway = Math.round(windAt(clamp(from, 0, w), w, ms) * 7); const leaf = softNoise((from - sway) / 9, y / 6 + 9); if (leaf > 0.62) a *= 0.45; }
-    a = Math.floor(a * 9 + ordered(x, y) * 0.95) / 9;
-    if (a > 0) { d[at] = c[0]; d[at + 1] = c[1]; d[at + 2] = c[2]; d[at + 3] = 255 * Math.min(0.8, a); }
+    const a = force * 0.55 * clamp(1 - y / 26) + (inPane > 4 && inPane < pane - 4 ? force * clamp(1.15 - y / high) : 0);
+    if (!a) continue;
+    const open = tone(a, x, y), shaded = up && !rain ? tone(a * 0.45, x, y) : open;
+    out[y * w + x] = open;
+    if (open !== shaded) { at.push(y * w + x); tones.push(open, shaded); }
+  }
+  return { image, out, at: Uint32Array.from(at), tones: Uint32Array.from(tones), known: new Uint16Array(at.length), shade: new Uint16Array(at.length) };
+}
+function drawFloorLight(context, scene, ms, high) {
+  const { w, rain, light } = scene, { out, at, tones, known, shade, image } = (scene.floor ??= floorLight(scene, high));
+  const sways = Int8Array.from({ length: w + 1 }, (_, x) => clamp(Math.round(windAt(x, w, ms, rain) * 7), -3, SWAYS - 4));
+  for (let k = 0; k < at.length; k++) {
+    const y = Math.floor(at[k] / w), from = (at[k] % w) - light.slant * y, sway = sways[Math.round(clamp(from, 0, w))], bit = 1 << (sway + 3);
+    if (!(known[k] & bit)) { known[k] |= bit; if (softNoise((from - sway) / 9, y / 6 + 9) > 0.62) shade[k] |= bit; }
+    out[at[k]] = tones[k * 2 + (shade[k] & bit ? 1 : 0)];
   }
   context.putImageData(image, 0, 0);
 }
@@ -4296,9 +4396,13 @@ function sign(text, x, y, lit, dark) {
   const w = text.length * 5 + 5;
   let out = rect(x - 3, y - 3, w + 6, 15, lit, ' opacity=".12"') + rect(x - 1, y - 1, w + 2, 11, lit, ' opacity=".22"') + rect(x, y, w, 9, "#1a1d2e");
   out += rect(x + 3, 0, 1, y, "#3a3d48") + rect(x + w - 4, 0, 1, y, "#3a3d48");
+  return out;
+}
+// The letters flicker, so they are an image of their own over the sign.
+function letters(text, x, y, lit) {
   let glyphs = "";
   [...text].forEach((letter, index) => { for (let k = 0; k < 20; k++) if (LETTERS[letter][k] === "#") glyphs += rect(x + 3 + index * 5 + (k % 4), y + 2 + Math.floor(k / 4), 1, 1, lit); });
-  return out + moving(glyphs, '<animate attributeName="opacity" values="1;.45;1;.7;1;1" keyTimes="0;.93;.95;.96;.98;1" calcMode="discrete" dur="9s" repeatCount="indefinite"/>');
+  return glyphs;
 }
 // A window, 26 x 21: day, dusk hills or a city, by the colour mode.
 function roomWindow(x, y, A, dark, view) {
@@ -4533,6 +4637,9 @@ const CSS = `
 .po-frames[data-walking] > .po-frameB { animation: po-flip 250ms steps(1) infinite; }
 .po-frames[data-walking] > .po-art:first-child { animation: po-flipA 250ms steps(1) infinite; }
 .po-frames[data-sip] > .po-frameB { animation: po-sip 8s steps(1) infinite; }
+.po-steam { position: absolute; width: calc(1px * var(--s)); height: calc(2px * var(--s)); background: #fff; opacity: 0; pointer-events: none; animation: po-steam 2.4s steps(12) infinite; }
+.po-steam + .po-steam { animation-delay: -1.3s; }
+.po-letters { animation: po-flicker 9s steps(1) infinite; }
 .po-pacer { position: absolute; line-height: 0; animation: po-pace 20s linear infinite; }
 .po-pacer[data-still] { animation: none; transform: translateX(calc(var(--po-span) * .85)); }
 .po-stride { position: absolute; left: 0; top: 0; animation: po-stride 20s steps(1) infinite; }
@@ -4818,6 +4925,8 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 @keyframes po-flip { 0% { opacity: 0; } 50% { opacity: 1; } }
 @keyframes po-flipA { 0% { opacity: 1; } 50% { opacity: 0; } }
 @keyframes po-sip { 0% { opacity: 0; } 70% { opacity: 1; } 95% { opacity: 0; } }
+@keyframes po-steam { from { opacity: .6; } to { opacity: 0; transform: translateY(calc(-6px * var(--s))); } }
+@keyframes po-flicker { 0% { opacity: 1; } 93% { opacity: .45; } 95% { opacity: 1; } 96% { opacity: .7; } 98% { opacity: 1; } }
 @keyframes po-pace { 0% { transform: none; } 25%, 50% { transform: translateX(var(--po-span)); } 75%, 100% { transform: none; } }
 @keyframes po-stride { 0% { opacity: 1; } 25% { opacity: 0; } 50% { opacity: 1; } 75% { opacity: 0; } }
 @keyframes po-stand { 0% { opacity: 0; } 25% { opacity: 1; } 50% { opacity: 0; } 75% { opacity: 1; } }
