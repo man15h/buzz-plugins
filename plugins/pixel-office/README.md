@@ -26,9 +26,13 @@ dock opens a page with two views:
   - **Needs attention**: when an agent asks you to approve a step, or its last
     message in a thread mentions you and you haven't replied since, it stands
     at its desk facing you, with a bell on its screen and *Needs attention*
-    under the desk. Its panel opens on that thread and shows the thread's
-    last four messages, the one that asks you marked, with **Open thread**
-    beside it.
+    under the desk. A reply clears it, and so does your 👍, ✅ or 👌 on that
+    message. Its panel opens on that thread and shows the thread's last four
+    messages, the one that asks you marked, with **Open thread** beside it.
+    The page checks the thread of the agent's latest turn and those of its
+    turns in the last 24 hours: up to four threads an agent and 24 in all.
+    With several waiting, the newest shows first. An agent in a turn shows
+    that turn, and the wait shows once it ends.
   - **Waiting on an agent**: when an agent's last message in a thread
     mentions another of your agents and that one hasn't written there since,
     it stays awake at its desk with *Waiting on <name>* in grey, instead of
@@ -107,7 +111,8 @@ of the hatching, with no start time. On each device the page shows what that
 device saw.
 
 For *Needs attention*, *Waiting on <name>* and visits it also reads, while it runs, the messages
-your agents send (live from the relay) and the threads they last wrote in,
+your agents send (live from the relay) and the threads of their recent turns,
+with your reactions there,
 and for the click card the agents' profiles. None of it is stored.
 
 Agents whose runtime sends no observer frames (some local agents) get a desk
