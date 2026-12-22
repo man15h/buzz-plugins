@@ -35,8 +35,14 @@ const WALK_SPEED = 0.2;
 // at a busy manager's desk waits up to QUEUE_MS.
 const VISIT_MS = 30_000;
 const QUEUE_MS = 10 * 60 * 1000;
-// Thread views open to see who waits on the viewer.
-const ASK_VIEWS = 16;
+// Threads read to see who waits on the viewer: each agent's newest
+// ASK_THREADS with a turn that ended in the last ASK_MS, at most ASK_VIEWS in
+// all. Buzz caps open views at 64 for the whole app.
+const ASK_THREADS = 4;
+const ASK_MS = 24 * 60 * 60 * 1000;
+const ASK_VIEWS = 24;
+// Reactions that clear a message waiting on the viewer: thumbs up, check, OK.
+const CLEARS = new Set(["👍", "✅", "✔", "☑", "👌", "🆗"]);
 // Messages the panel shows from the thread that waits on the viewer.
 const LAST_MESSAGES = 4;
 // The lobby beside the floor: 24rem, or a 168 px corner when the floor
@@ -428,57 +434,67 @@ export function apply(ctx) {
     }, [profiles, ids, version]);
   }
 
-  // Who waits on the viewer after a turn: the agent's last message in the
-  // thread of its latest turn mentions the viewer, and the viewer hasn't
-  // written in that thread since. Read through live thread views while the
-  // agent is out of a turn; no text is kept.
+  // Who waits on the viewer after a turn: in one of the agent's recent
+  // threads its last message mentions the viewer, who has neither written
+  // there since nor cleared it with a reaction. Read through live thread views
+  // while the agent is out of a turn; no text is kept.
+  // asking: pubkey -> { at, thread }, the newest such message.
   function useAsking(session, people, viewer) {
-    const wanted = people
-      .filter((person) => !person.live.length && person.latest?.root && person.latest.channelId)
-      .slice(0, ASK_VIEWS)
-      .map((person) => `${person.pubkey}|${person.latest.channelId}|${person.latest.root}`)
-      .join(",");
-    const [asking, setAsking] = React.useState(() => new Map());
-    // The same check with another agent as the one asked.
+    const wanted = askThreads(people, Date.now()).join(",");
+    // "pubkey|channelId|root" -> when the message there was sent.
+    const [asks, setAsks] = React.useState(() => new Map());
+    const asksSeen = React.useRef(asks);
+    asksSeen.current = asks;
+    // The same check with another agent as the one asked, in the thread of the
+    // agent's latest turn only.
     const [crewWait, setCrewWait] = React.useState(() => new Map());
     const crewSeen = React.useRef(crewWait);
     crewSeen.current = crewWait;
     const crewKeys = people.map((person) => person.pubkey).join(",");
+    const latestKeys = people.map(latestThread).filter(Boolean).join(",");
     React.useEffect(() => {
       if (!session?.thread || !viewer || !wanted) {
         setCrewWait((current) => (current.size ? new Map() : current));
-        return setAsking(new Map());
+        setAsks((current) => (current.size ? new Map() : current));
+        return;
       }
-      const found = new Map();
-      // A wait carries over while its agent stays wanted: a new view's first
-      // snapshot may hold only what the session has cached.
-      const still = new Set(wanted.split(",").map((entry) => entry.split("|")[0]));
+      // Both carry over while still wanted: a new view's first snapshot may
+      // hold only what the session has cached.
+      const entries = wanted.split(",");
+      const latest = new Set(latestKeys.split(","));
+      const found = new Map([...asksSeen.current].filter(([entry]) => entries.includes(entry)));
+      const still = new Set(entries.filter((entry) => latest.has(entry)).map((entry) => entry.split("|")[0]));
       const crewFound = new Map([...crewSeen.current].filter(([pubkey]) => still.has(pubkey)));
       const crew = new Set(crewKeys.split(","));
       const stops = [];
-      for (const entry of wanted.split(",")) {
+      for (const entry of entries) {
         const [pubkey, channelId, root] = entry.split("|");
         let view;
         try {
           view = session.thread(channelId, root);
         } catch {
+          // Unread, so nothing could clear it.
+          found.delete(entry);
           continue;
         }
         const check = () => {
           const snapshot = view.snapshot();
-          const since = askedSince([snapshot.root, ...(snapshot.replies ?? [])], pubkey, viewer);
-          const onCrew = since ? undefined : crewAskedSince([snapshot.root, ...(snapshot.replies ?? [])], pubkey, crew);
+          const messages = [snapshot.root, ...(snapshot.replies ?? [])];
+          const ready = snapshot.status === "ready";
+          const since = askedSince(messages, pubkey, viewer);
           // Shown as soon as it is seen; dropped only by a ready snapshot.
-          const settled = onCrew || snapshot.status === "ready";
-          if (settled && (onCrew?.at !== crewFound.get(pubkey)?.at || onCrew?.who !== crewFound.get(pubkey)?.who)) {
+          if ((since || ready) && found.get(entry) !== since) {
+            if (since) found.set(entry, since);
+            else found.delete(entry);
+            setAsks(new Map(found));
+          }
+          if (!latest.has(entry)) return;
+          const onCrew = since ? undefined : crewAskedSince(messages, pubkey, crew);
+          if ((onCrew || ready) && (onCrew?.at !== crewFound.get(pubkey)?.at || onCrew?.who !== crewFound.get(pubkey)?.who)) {
             if (onCrew) crewFound.set(pubkey, onCrew);
             else crewFound.delete(pubkey);
             setCrewWait(new Map(crewFound));
           }
-          if (found.get(pubkey) === since) return;
-          if (since) found.set(pubkey, since);
-          else found.delete(pubkey);
-          setAsking(new Map(found));
         };
         const stop = view.subscribe(check);
         view.refresh?.()?.catch?.(() => {});
@@ -488,10 +504,19 @@ export function apply(ctx) {
           view.dispose?.();
         });
       }
-      // Waits of agents no longer wanted are gone.
+      // Waits in threads no longer wanted are gone.
+      setAsks(new Map(found));
       if (crewFound.size !== crewSeen.current.size || [...crewFound].some(([pubkey, wait]) => crewSeen.current.get(pubkey) !== wait)) setCrewWait(new Map(crewFound));
       return () => stops.forEach((stop) => stop());
-    }, [session, viewer, wanted, crewKeys]);
+    }, [session, viewer, wanted, latestKeys, crewKeys]);
+    const asking = React.useMemo(() => {
+      const newest = new Map();
+      for (const [entry, at] of asks) {
+        const [pubkey, channelId, root] = entry.split("|");
+        if (!(newest.get(pubkey)?.at >= at)) newest.set(pubkey, { at, thread: threadKey({ channelId, root }) });
+      }
+      return newest;
+    }, [asks]);
     return [asking, crewWait];
   }
 
@@ -1421,9 +1446,11 @@ export function apply(ctx) {
     const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
     const pronoun = profiles.get(person.pubkey)?.pronoun;
     const live = person.live.length;
-    // After a turn, the agent waits on the viewer in its latest turn's thread.
-    const askedAt = live ? undefined : asking.get(person.pubkey);
-    const asked = askedAt !== undefined ? person.latest : undefined;
+    // After a turn, the agent waits on the viewer in one of its threads: the
+    // last turn that ended there stands for it.
+    const ask = live ? undefined : asking.get(person.pubkey);
+    const askedAt = ask?.at;
+    const asked = ask && lastEnded(person.turns.filter((turn) => threadKey(turn) === ask.thread));
     const tabs = panelTabs(person, book, settings, now, today, asked);
     const waitTab = tabs.find((tab) => tab.status === "waiting");
     // Opens on the turn picked, else the desk's, else the one that waits on
@@ -2221,12 +2248,47 @@ function named(people, profiles) {
 
 const stamp = (message) => message.createdAtMs ?? (message.createdAt ?? 0) * 1000;
 
-// When the agent's last message in these mentions the viewer and the viewer
-// hasn't written since, its time; else undefined.
+// The turn that ended last.
+const lastEnded = (turns) => turns.reduce((last, turn) => (turn.endedAt && !(last?.endedAt >= turn.endedAt) ? turn : last), undefined);
+
+// The thread of an agent's latest turn, while it is out of a turn.
+const latestThread = ({ pubkey, live, latest }) => (!live.length && latest?.root && latest.channelId ? `${pubkey}|${latest.channelId}|${latest.root}` : undefined);
+
+// The threads read for who waits on the viewer, as "pubkey|channelId|root":
+// every agent's newest first, then every agent's second, up to ASK_VIEWS.
+// Sorted, so a new order alone doesn't reopen the views.
+function askThreads(people, now) {
+  const ranked = [];
+  for (const person of people) {
+    const newest = latestThread(person);
+    if (!newest && person.live.length) continue;
+    // The latest turn's thread counts at any age.
+    const keys = new Set(newest ? [newest] : []);
+    for (const turn of [...person.turns].sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))) {
+      if (keys.size >= ASK_THREADS || !turn.endedAt || now - turn.endedAt > ASK_MS) break;
+      if (turn.root && turn.channelId) keys.add(`${person.pubkey}|${turn.channelId}|${turn.root}`);
+    }
+    [...keys].forEach((key, rank) => ranked.push({ key, rank }));
+  }
+  return ranked
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, ASK_VIEWS)
+    .map((one) => one.key)
+    .sort();
+}
+
+// Whether the viewer reacted to a message with one of CLEARS, in any skin tone.
+const cleared = (message, viewer) =>
+  (message.reactions ?? []).some(
+    (group) => CLEARS.has(str(group.content).replace(/[\u{1F3FB}-\u{1F3FF}\uFE0F]/gu, "")) && group.events?.some((event) => event.authorId === viewer),
+  );
+
+// When the agent's last message in these mentions the viewer, who hasn't
+// written since or cleared it with a reaction, its time; else undefined.
 function askedSince(messages, agent, viewer) {
   let asked;
   for (const message of messages.filter(Boolean).sort((a, b) => stamp(a) - stamp(b))) {
-    if (message.authorId === agent) asked = message.mentions?.includes(viewer) ? stamp(message) : undefined;
+    if (message.authorId === agent) asked = message.mentions?.includes(viewer) && !cleared(message, viewer) ? stamp(message) : undefined;
     else if (message.authorId === viewer) asked = undefined;
   }
   return asked;
@@ -2293,8 +2355,7 @@ function floorPlan({ people, book, visits, asking, crewWait, settings, channels,
     const rest = turns.filter((one) => one !== main);
     const helpers = turns.reduce((sum, one) => sum + helperCount(one.trail), 0);
     const live = turns.length > 0;
-    const askedAt = live ? undefined : asking.get(person.pubkey);
-    const waiting = live ? turns.every((one) => one.status === "waiting") : askedAt !== undefined;
+    const waiting = live ? turns.every((one) => one.status === "waiting") : asking.has(person.pubkey);
     const ended = person.latest?.endedAt;
     const fresh = !live && ended && person.latest.outcome === "ended" && now - ended < DONE_MS;
     // Asked a crewmate and has no answer yet: awake at the desk, any time.
@@ -2468,8 +2529,7 @@ function cast(roster, book, viewer) {
       const mine = (byAgent.get(person.pubkey) ?? []).sort((a, b) => a.start - b.start);
       // In a turn: the feed holds it unended, working or gone quiet ("?").
       const live = mine.filter((turn) => turn.state === "working" || turn.state === "unknown").reverse();
-      const ended = mine.filter((turn) => turn.endedAt);
-      const latest = ended.reduce((last, turn) => (!last || turn.endedAt > last.endedAt ? turn : last), undefined);
+      const latest = lastEnded(mine);
       const mark = latest?.outcome === "error" ? "failed" : latest?.outcome === "stopped" ? "stopped" : undefined;
       return { ...person, turns: mine, live, latest, mark };
     })
