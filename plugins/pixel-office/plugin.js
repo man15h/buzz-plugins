@@ -1019,7 +1019,7 @@ export function apply(ctx) {
               )
             : h("span", { key: pose ?? "away", className: "po-frames", "data-fade": reduced ? "" : undefined }, h(Art, { svg: art(pose), width, height })),
           look.prop === "mug" && !reduced && [1, 2].map((x) => h("span", { key: `steam${x}`, className: "po-steam", "aria-hidden": true, style: { left: `${(seat - 9 + x) * scale}px`, top: `${(DESK_TOP - 1) * scale}px` } })),
-          entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], shows: settings.monitor, scale, small, split: !!pane }),
+          entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], settings, scale, small, split: !!pane }),
         ),
         pane &&
           h(
@@ -1034,7 +1034,7 @@ export function apply(ctx) {
             },
             pane.status === "waiting"
               ? h(Art, { svg: bellArt(), width: 8 * scale, height: Math.round(7.2 * scale) })
-              : h(Screen, { calls: pane.trail?.calls ?? [], shows: settings.monitor, scale, small, split: true }),
+              : h(Screen, { calls: pane.trail?.calls ?? [], settings, scale, small, split: true }),
           ),
         shown.map((other, index) =>
           h(
@@ -1386,25 +1386,35 @@ export function apply(ctx) {
         : h("span", { className: "po-cursor" });
 
   // The monitor: the turn's last few tool calls, newest at the bottom.
-  function Screen({ calls, shows, scale, small, split }) {
-    // As many steps as the screen has whole lines, the newest at the bottom. A line never wraps.
+  function Screen({ calls, settings, scale, small, split }) {
+    // As many steps as the screen has whole lines, the newest at the bottom.
     // The sizes are .po-screen's: its height less the padding, over the type's line height.
-    const line = (2.5 * scale + 2) * 1.25;
-    const lines = small ? (split ? 1 : 3) : Math.floor(split ? (10 * scale - 3) / (line + 1) : (21 * scale - 3) / line);
+    const { size } = settings;
+    const wrap = settings.lines === "wrap";
+    const line = (small ? 9.5 : 2.5 * scale + 2) * size * 1.25;
+    const lines = Math.max(1, Math.floor(split ? (10 * scale - 3) / (line + 1) : (21 * scale - 3) / line));
     const shown = calls.filter((call) => !STEP_ONLY.has(call.kind)).slice(-lines);
+    const rows = shown.map((call, index) => {
+      const current = index === shown.length - 1;
+      return h(
+        "span",
+        { key: call.call || `${call.at}:${index}`, className: "po-sline", "data-cur": current ? (call.status || "running") : undefined },
+        !small && pic(STEP_ICONS[call.kind] ?? "dots", Math.round(10 * size)),
+        h("span", { className: "po-ell" }, monitorText(call, settings.monitor)),
+        current && ended(call),
+      );
+    });
     return h(
       "span",
-      { className: "po-screen", "data-small": small ? "" : undefined, "data-split": split ? "" : undefined },
-      shown.map((call, index) => {
-        const current = index === shown.length - 1;
-        return h(
-          "span",
-          { key: call.call || `${call.at}:${index}`, className: "po-sline", "data-cur": current ? (call.status || "running") : undefined },
-          !small && pic(STEP_ICONS[call.kind] ?? "dots", 10),
-          h("span", { className: "po-ell" }, monitorText(call, shows)),
-          current && ended(call),
-        );
-      }),
+      {
+        className: "po-screen",
+        "data-small": small ? "" : undefined,
+        "data-split": split ? "" : undefined,
+        "data-wrap": wrap ? "" : undefined,
+        style: { "--po-size": size, "--po-lines": Math.min(WRAP_LINES, lines) },
+      },
+      // Wrapped, the newest comes first: the styles fill the screen from the bottom.
+      wrap ? rows.reverse() : rows,
     );
   }
 
@@ -1553,6 +1563,8 @@ export function apply(ctx) {
       ),
       select("leave", "Leave desk after", "An idle agent stays at its desk, then walks to the lobby this long after its last activity. Managers too.", LEAVE_CHOICES),
       select("monitor", "Monitor shows", "The line for a command an agent runs. A command with no description always shows as the command.", MONITOR_CHOICES),
+      select("lines", "Long lines", "Wrapped lines show more of a step, so fewer steps fit on a monitor.", LINES_CHOICES),
+      select("size", "Monitor text size", "Bigger text shows fewer steps.", SIZE_CHOICES),
     );
   }
 
@@ -1694,7 +1706,7 @@ export function apply(ctx) {
         ? h(
             "div",
             { className: "po-tpanel", role: tabs.length > 1 && !ui?.Tabs ? "tabpanel" : undefined },
-            h(PanelDesk, { tab: selected, shows: settings.monitor, entry, dark, look, pronoun, small, xmax }),
+            h(PanelDesk, { tab: selected, settings, entry, dark, look, pronoun, small, xmax }),
             h(TurnCard, { tab: selected, session, book, channels, now, person, people, askedId: waits.find((wait) => wait.turn === selected.turn)?.id }),
           )
         : h("p", { className: "text-body-sm text-subtle po-m0" }, "Not in a turn. Its steps show here while it works."),
@@ -1720,7 +1732,7 @@ export function apply(ctx) {
 
   // The panel's drawing of the desk on one turn: that turn on the main
   // monitor, its helpers, the desk as long as it is on the floor.
-  function PanelDesk({ tab, shows, entry, dark, look, pronoun, small, xmax }) {
+  function PanelDesk({ tab, settings, entry, dark, look, pronoun, small, xmax }) {
     const scale = small ? 2 : 3;
     const extra = Math.min(xmax, entry?.rest.length ?? 0);
     const status = tab.status;
@@ -1735,7 +1747,7 @@ export function apply(ctx) {
         "span",
         { className: "po-station", style: { "--s": scale }, "aria-hidden": true },
         h(Art, { svg, width: deskWidth(extra) * scale, height: DESK_H * scale }),
-        status === "working" && h(Screen, { calls: tab.trail?.calls ?? [], shows, scale, small }),
+        status === "working" && h(Screen, { calls: tab.trail?.calls ?? [], settings, scale, small }),
       ),
       helpers > 0 && h("span", { className: "text-caption text-subtle" }, plural(helpers, "helper")),
     );
@@ -2488,7 +2500,20 @@ const MONITOR_CHOICES = [
   { value: "note", label: "What it is for" },
   { value: "command", label: "The command" },
 ];
-const DEFAULTS = { leave: 15, monitor: "note" };
+// A monitor line longer than the screen: cut off with "…", or wrapped.
+const LINES_CHOICES = [
+  { value: "cut", label: "Cut off" },
+  { value: "wrap", label: "Wrap" },
+];
+// The monitor's type, as a multiple of its size at each zoom.
+const SIZE_CHOICES = [
+  { value: 0.84, label: "Small" },
+  { value: 1, label: "Medium" },
+  { value: 1.25, label: "Large" },
+];
+// A wrapped step takes this many lines at most.
+const WRAP_LINES = 3;
+const DEFAULTS = { leave: 15, monitor: "note", lines: "cut", size: 1 };
 const TAB_WORDS = { working: "Working", waiting: "Needs attention", failed: "Failed", stopped: "Stopped", done: "Done", unknown: "Status unknown" };
 const TURN_HEADS = {
   working: ["dots", "Working"],
@@ -2503,7 +2528,7 @@ function cleanSettings(raw) {
   const value = object(raw) ?? {};
   const managers = Array.isArray(value.managers) ? [...new Set(value.managers.filter((one) => typeof one === "string" && /^[0-9a-f]{64}$/.test(one)))] : [];
   const one = (id, choices) => (choices.some((choice) => choice.value === value[id]) ? value[id] : DEFAULTS[id]);
-  return { managers, leave: one("leave", LEAVE_CHOICES), monitor: one("monitor", MONITOR_CHOICES) };
+  return { managers, leave: one("leave", LEAVE_CHOICES), monitor: one("monitor", MONITOR_CHOICES), lines: one("lines", LINES_CHOICES), size: one("size", SIZE_CHOICES) };
 }
 
 // The card fields an agent writes to its own kind 0 profile: `role` (a
@@ -4875,7 +4900,10 @@ const CSS = `
 /* A disabled ghost button stays clear, as an enabled one does (Day's arrows). */
 .po-page .buzz-button[data-icon-variant="ghost"][data-disabled] { background: transparent; }
 .po-settings { position: absolute; z-index: 6; top: 64px; right: 0; display: flex; flex-direction: column; gap: var(--space-4); width: 30rem; max-width: calc(100% - 16px); padding: var(--space-4); box-sizing: border-box; overflow: visible; }
-.po-settings[data-small] { left: 12px; right: 12px; width: auto; max-width: none; }
+.po-settings[data-small] { left: 12px; right: 12px; width: auto; max-width: none; max-height: calc(100% - 72px); overflow: auto; overscroll-behavior: contain; }
+@media (max-height: 640px) { .po-settings { max-height: calc(100% - 72px); overflow: auto; overscroll-behavior: contain; } }
+/* The last two rows' menus open upward, so they stay inside the box. */
+.po-setrow:nth-last-child(-n + 2) .po-menu { top: auto; bottom: calc(100% + 4px); }
 .po-setrow { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; align-items: start; gap: var(--space-3); }
 .po-settings[data-small] .po-setrow { grid-template-columns: minmax(0, 1fr); }
 .po-setl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -5158,14 +5186,14 @@ const CSS = `
 
 /* The split main monitor. */
 .po-screen[data-split] { height: calc(10px * var(--s)); padding: 2px 5px; background: linear-gradient(transparent 0 50%, rgba(95, 210, 255, .07) 50%) 0 0 / 100% 3px, radial-gradient(120% 200% at 50% 40%, #1d5078, #0e2740 75%); }
-.po-screen[data-split]:not([data-small]) { font-size: calc(2.5px * var(--s) + 2px); justify-content: center; }
+.po-screen[data-split]:not([data-small]) { font-size: calc((2.5px * var(--s) + 2px) * var(--po-size, 1)); justify-content: center; }
 .po-pane { position: absolute; z-index: var(--row, 0); left: calc(4px * var(--s)); top: calc(12px * var(--s)); width: calc(var(--sw, 64) * 1px * var(--s)); height: calc(10px * var(--s)); padding: 0; border: 0; background: none; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .po-pane > .po-screen { left: 0; top: 0; width: 100%; }
 .po-desk[data-chip] .po-station > .po-screen { padding-right: calc(5px + 2.25rem); }
 .po-pane:hover { box-shadow: 0 0 0 var(--pp, 2px) var(--px-hot, var(--border-focus)); }
 .po-pane:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .po-desk:has(.po-pane:hover) .po-station:hover::before { background: transparent; }
-.po-screen:not([data-small]) { font-size: calc(2.5px * var(--s) + 2px); }
+.po-screen:not([data-small]) { font-size: calc((2.5px * var(--s) + 2px) * var(--po-size, 1)); }
 
 /* The running command types out, then ends in a tick or a cross. */
 .po-screen:not([data-small]) > .po-sline { flex: none; }
@@ -5218,10 +5246,22 @@ const CSS = `
 .po-room .po-lobby { padding: 0; gap: 0; justify-content: space-evenly; }
 
 /* Phone width. */
-.po-screen[data-small] { gap: 3px; flex-direction: column; align-items: stretch; justify-content: flex-end; padding: 2px 4px; font-size: 9.5px; line-height: 1.25; }
+.po-screen[data-small] { gap: 3px; flex-direction: column; align-items: stretch; justify-content: flex-end; padding: 2px 4px; font-size: calc(9.5px * var(--po-size, 1)); line-height: 1.25; }
 .po-screen[data-small] > .po-sline { flex: none; }
 .po-screen[data-small][data-split] { justify-content: center; }
 .po-screen:not([data-split]) { gap: 0; padding-block: 1px 2px; }
+
+/* Long lines wrapped. The steps stack up from the bottom; one that doesn't fit
+   whole goes to a second column, outside the screen. */
+.po-screen[data-wrap] { flex-flow: column-reverse wrap; align-content: flex-start; justify-content: flex-start; column-gap: 4rem; }
+.po-screen[data-wrap][data-split] { justify-content: center; }
+.po-screen[data-wrap] > .po-sline { flex: none; width: 100%; align-items: flex-start; }
+.po-screen[data-wrap] > .po-sline > .po-ell { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--po-lines); white-space: normal; overflow-wrap: anywhere; }
+.po-screen[data-wrap] > .po-sline[data-cur] > .po-ell { animation: none; }
+.po-screen[data-wrap] > .po-sline > .po-icon { margin-top: .15em; }
+.po-screen[data-wrap] > .po-sline > :is(.po-cursor, .po-end) { align-self: flex-end; }
+.po-screen[data-wrap] > .po-sline > .po-cursor { margin-bottom: .2em; }
+.po-screen > .po-sline > .po-cursor { width: calc(5px * var(--po-size, 1)); height: calc(9px * var(--po-size, 1)); }
 
 /* About this page, beside the gear. */
 .po-infoWrap { position: relative; display: inline-flex; }

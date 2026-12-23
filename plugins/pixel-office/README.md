@@ -21,7 +21,8 @@ tabs on the left bar shows it there. The page has two views:
   with a star for a manager. The monitor shows the running step, typed out
   as it starts and ending in a tick or a cross
   where the agent's runtime reports how it went. The turn's earlier steps are
-  dimmed above it, one line each, as many as fit. A command shows what it is
+  dimmed above it, as many as fit, each cut off at the end of its line or
+  wrapped, as you choose in the settings. A command shows what it is
   for, in the agent's own words, or the command itself, as you choose in the
   settings. An agent that sends no such note always shows the command. Commands
   are shortened: no leading `cd … &&`, and long paths cut to the file name.
@@ -100,8 +101,12 @@ tabs on the left bar shows it there. The page has two views:
   The gear opens **Office settings**: **Managers** (each gets a star on
   its name plate; briefings leave from it and reports walk to it), **Leave
   desk after** (5, 15, 30 or 60 minutes, or Never; 15 by default), how long
-  an idle agent stays at its desk before it walks to the lobby, and **Monitor
-  shows**: what a command is for (the default) or the command itself.
+  an idle agent stays at its desk before it walks to the lobby, **Monitor
+  shows**: what a command is for (the default) or the command itself, **Long
+  lines**: cut off (the default) or wrapped, up to three lines a step, and
+  **Monitor text size**: Small, Medium (the default) or Large. Wrapped or bigger text
+  shows fewer steps. The small monitors beside a desk keep their size, and a
+  split monitor wraps only below Large, in a window wider than a phone.
 - **Day**: one strip per agent over 15 minutes, 1 hour, 6 hours or a whole
   day, with a bar per turn coloured by its thread. Overlapping turns get two
   lanes, a running turn is striped, and a failed or stopped turn has a mark at
@@ -162,7 +167,7 @@ for 30 days and at most 5,000 turns:
 
 It also keeps, under `buzz-pixel-office.v1:settings:<your pubkey>`, the
 office settings (the managers' pubkeys, the leave time and what the monitor
-shows), and under
+shows and how), and under
 `buzz-pixel-office.v1:panel-width` the activity panel's width.
 
 It stores no message, prompt, reply or tool text. Thread lines are read from
