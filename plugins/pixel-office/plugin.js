@@ -75,8 +75,6 @@ const DONE_MS = 2000;
 const MUG_MS = 10 * 60 * 1000;
 // After a turn the screen stays on this long; then the idle poses take turns.
 const SCREEN_MS = 5 * 60 * 1000;
-// The most steps a whole monitor has room for.
-const SCREEN_LINES = 6;
 const POSE_MS = 2 * 60 * 1000;
 const IDLE_POSES = ["hands", "coffee", "pace"];
 // Page widths: under SMALL_PX the room is compact; under SHEET_PX the
@@ -1329,22 +1327,20 @@ export function apply(ctx) {
       : h("span", { className: "po-cursor" });
 
   function Screen({ calls, small, split }) {
-    const whole = split ? 40 : small ? 52 : 84;
-    const shown = calls.filter((call) => !STEP_ONLY.has(call.kind)).slice(split ? (small ? -1 : -2) : -SCREEN_LINES);
-    // A long command takes the older step's line in a pane. The whole screen is filled from the
-    // bottom up, newest first, and its styles hide the steps that don't fit.
-    if (split && shown.length && monitorText(shown.at(-1), whole).length > 24) shown.splice(0, shown.length - 1);
-    if (!split) shown.reverse();
+    // As many steps as the screen has lines, the newest at the bottom. A line never wraps.
+    const lines = split ? (small ? 1 : 2) : small ? 3 : 5;
+    const shown = calls.filter((call) => !STEP_ONLY.has(call.kind)).slice(-lines);
     return h(
       "span",
       { className: "po-screen", "data-small": small ? "" : undefined, "data-split": split ? "" : undefined },
       shown.map((call, index) => {
-        const current = index === (split ? shown.length - 1 : 0);
+        const current = index === shown.length - 1;
         return h(
           "span",
           { key: call.call || `${call.at}:${index}`, className: "po-sline", "data-cur": current ? (call.status || "running") : undefined },
           !small && pic(STEP_ICONS[call.kind] ?? "dots", 10),
-          h("span", { className: "po-ell" }, monitorText(call, current || !split ? whole : 0), current && ended(call)),
+          h("span", { className: "po-ell" }, monitorText(call)),
+          current && ended(call),
         );
       }),
     );
@@ -3321,13 +3317,11 @@ function stepParts(step, turn) {
 }
 
 // The monitor's short line for a tool call: the verb and what it acts on.
-function monitorText(call, whole) {
+function monitorText(call) {
   const [, verb, rest] = stepParts(call);
   if (!rest) return verb;
-  if (call.kind === "execute" && whole && rest.length > whole) return `${verb} ${rest.slice(0, whole)}…`;
   if (call.kind === "read" || call.kind === "edit") return `${verb} ${rest.split(/[\\/]/).at(-1)}`;
   if (call.kind === "search") return `${verb} ${rest.split(" for ").at(-1)}`;
-  if (call.kind === "execute" && !whole) return `${verb} ${rest.split(/\s+/).slice(0, 2).join(" ")}`;
   return `${verb} ${rest}`;
 }
 
@@ -3980,10 +3974,12 @@ function parkArt(w, tall, now, signs) {
 }
 // ---- The park behind the glass -----------------------------------------------------
 // Drawn on a canvas at the office's art pixel, ten frames a second: sky and sun, hills, a pond, a lawn
-// and five kinds of tree. A gust crosses from left to right; trees, grass, leaves and rain follow it.
+// and five kinds of tree. Now and then a soft gust crosses from left to right; trees, grass, leaves and
+// rain follow it. Between gusts only the clouds, the pond's glints and rain move.
 const PARK_FPS = 10;
 const SETTLE_MS = 150;
-const GUST_MS = 7000;
+const GUST_MS = 10 * 1000;
+const GUST_EVERY_MS = 60 * 1000;
 const noise2 = (x, y) => { let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
 const softNoise = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy, a = noise2(ix, iy), b = noise2(ix + 1, iy), c = noise2(ix, iy + 1), d = noise2(ix + 1, iy + 1); return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy; };
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
@@ -4067,9 +4063,9 @@ function growTree(kind, high, seed, sun, tint) {
 }
 // How hard it blows at x, 0 to 1.2: a front that arrives fast, eases off and springs back a little.
 function windAt(at, wide, ms, rain) {
-  const x = at / 2, w = wide / 2, turn = (ms % GUST_MS) / GUST_MS, front = turn * (w + 190) - 40, d = front - x;
-  const gust = d < -16 ? 0 : d < 0 ? 1 + d / 16 : d < 70 ? Math.exp(-d / 60) * (0.86 + 0.24 * Math.cos(d / 6)) : 0.3 * Math.exp(-(d - 70) / 30) * Math.cos((d - 70) / 11);
-  return gust + (rain ? 0.26 : 0.1) + 0.1 * Math.sin(2 * Math.PI * 3 * turn - x / 17);
+  const x = at / 2, w = wide / 2, turn = (ms % GUST_EVERY_MS) / GUST_MS, front = turn * (w + 190) - 40, d = front - x;
+  const gust = d < -16 ? 0 : d < 0 ? 1 + d / 16 : d < 70 ? Math.exp(-d / 60) * (0.95 + 0.1 * Math.cos(d / 6)) : 0.3 * Math.exp(-(d - 70) / 30) * Math.cos((d - 70) / 11);
+  return 0.6 * gust + (rain ? 0.26 : 0.1) + 0.1 * Math.sin(x / 17);
 }
 // ---- One light for the whole room, set by the hour --------------------------------
 const DAWN = 6.5, DUSK = 18.2;
@@ -4181,18 +4177,18 @@ const INK = packed([21, 24, 42]), LAMP = packed([255, 227, 163]), GLINT = packed
 // canvas calls a frame cost several times as much.
 function drawPark(context, scene, ms) {
   const { w, tall, ground, dark, rain, pond, light, out } = scene;
-  const beat = Math.floor(ms / 100), turn = (ms % GUST_MS) / GUST_MS;
+  const beat = Math.floor(ms / 100), turn = (ms % GUST_EVERY_MS) / GUST_MS;
   const winds = Float32Array.from({ length: w + Math.ceil(tall * 0.6) + 1 }, (_, x) => windAt(x, w, ms, rain)), wind = (x) => winds[clamp(Math.round(x), 0, winds.length - 1)];
   const dot = (x, y, c) => { if (x >= 0 && x < w && y >= 0 && y < tall) out[y * w + x] = c; };
   const box = (x, y, wide, high, c, a = 256) => { for (let py = Math.max(0, y); py < Math.min(tall, y + high); py++) for (let px = Math.max(0, x); px < Math.min(w, x + wide); px++) out[py * w + px] = a === 256 ? c : mixed(out[py * w + px], c, a); };
   out.set(scene.back);
   const veil = dark ? 154 : 230;
   for (const { art, at, speed, y } of scene.puffs) {
-    const left = Math.round((at + (ms / 1000) * speed) % (w + 100)) - 80;
+    const left = Math.round((at + (ms / 2000) * speed) % (w + 100)) - 80;
     for (let k = 0; k < art.c.length; k++) { const px = left + art.x[k], py = y + art.y[k]; if (px >= 0 && px < w && py >= 6 && py < ground - 16) out[py * w + px] = mixed(out[py * w + px], art.c[k], veil); }
   }
   const glint = dark ? GLINT : packed(scene.sky[4]);
-  for (let k = 0; k < 26; k++) { const x = pond.x + (noise2(k, 81) - 0.5) * 1.4 * pond.rx, blow = wind(x); if (Math.sin(beat / 4 + k * 2.1 + blow) > 0.25) box(Math.round(x + blow * 4), Math.round(pond.y - 4 + (k % 9)), 3 + (k % 4), 1, glint, dark ? 90 : 205); }
+  for (let k = 0; k < 26; k++) { const x = pond.x + (noise2(k, 81) - 0.5) * 1.4 * pond.rx, blow = wind(x); if (Math.sin(beat / 20 + k * 2.1 + blow) > 0.25) box(Math.round(x + blow * 4), Math.round(pond.y - 4 + (k % 9)), 3 + (k % 4), 1, glint, dark ? 90 : 205); }
   for (const { tufts, tree: one } of scene.layers) {
     for (const { x, y, blowAt, tones, tone, high } of tufts) {
       const blow = wind(blowAt), lean = blow > 0.75 ? 2 : blow > 0.34 ? 1 : 0, c = tones[blow > 0.62 ? 4 : tone];
@@ -4201,18 +4197,17 @@ function drawPark(context, scene, ms) {
       if (high > 2) dot(x - 1 + lean, y - 2, c);
     }
     if (!one) continue;
-    const { x, base, tree } = one, blow = wind(x), bend = tree.bends[clamp(Math.round(blow * 4.4) + 1, 0, 6)], art = tree.phases[blow > 0.3 ? beat % 2 : Math.floor(beat / 5 + x) % 2];
+    const { x, base, tree } = one, blow = wind(x), bend = tree.bends[clamp(Math.round(blow * 4.4) + 1, 0, 6)], art = tree.phases[(blow > 0.4 ? Math.floor(beat / 4) + x : x) & 1];
     const left = x - tree.cx, top = base - tree.h + 1;
     for (let k = 0; k < art.c.length; k++) dot(left + art.x[k] + bend[art.y[k]], top + art.y[k], art.c[k]);
   }
   for (const x of scene.lamps) { box(x, ground + 12, 1, 17, INK); box(x - 1, ground + 28, 3, 1, INK); box(x - 1, ground + 8, 3, 4, LAMP); box(x - 2, ground + 7, 5, 1, INK); }
   const front = (turn * (w / 2 + 190) - 40) * 2;
-  for (let k = 0; k < 22; k++) { const x = front - 8 - noise2(k, 91) * 130 + 12 * Math.sin(turn * 21 + k), y = 16 + noise2(k, 92) * (ground + 22) + 9 * Math.sin(turn * 26 + k * 1.7) + turn * 10, flat = (beat + k) % 3; box(Math.round(x), Math.round(y), flat ? 3 : 2, flat ? 1 : 2, scene.leaves[k % 4]); }
+  for (let k = 0; k < 8; k++) { const x = front - 8 - noise2(k, 91) * 130 + 12 * Math.sin(turn * 21 + k), y = 16 + noise2(k, 92) * (ground + 22) + 9 * Math.sin(turn * 26 + k * 1.7) + turn * 10, flat = (Math.floor(beat / 3) + k) % 3; box(Math.round(x), Math.round(y), flat ? 3 : 2, flat ? 1 : 2, scene.leaves[k % 4]); }
   if (!rain && light.up) {
-    const swell = 0.5 + 0.5 * Math.sin(2 * Math.PI * turn);
-    scene.shafts.forEach(({ x, y, c }, n) => { const force = n ? 0.9 - 0.35 * swell : 0.55 + 0.35 * swell; for (let k = 0; k < c.length; k++) { const at = y[k] * w + x[k]; out[at] = mixed(out[at], c[k], Math.round((c[k] >>> 24) * force)); } });
+    scene.shafts.forEach(({ x, y, c }) => { for (let k = 0; k < c.length; k++) { const at = y[k] * w + x[k]; out[at] = mixed(out[at], c[k], Math.round((c[k] >>> 24) * 0.72)); } });
   }
-  if (rain) for (let k = 0; k < w * 0.5; k++) { const speed = 10 + (k % 4), y = ((noise2(k, 95) * (tall + 30) + beat * speed) % (tall + 30)) - 15, lean = wind((k * 37) % w) > 0.5 ? 2 : 1, x = Math.floor(noise2(k, 96) * (w + 40)) - 20 + Math.floor((y * lean) / 5), a = Math.round((0.14 + 0.07 * (k % 3)) * 256); box(x, Math.round(y), 1, 4, DROP, a); box(x + 1, Math.round(y) + 4, 1, 3, DROP, a); }
+  if (rain) for (let k = 0; k < w * 0.25; k++) { const speed = 10 + (k % 4), y = ((noise2(k, 95) * (tall + 30) + beat * speed) % (tall + 30)) - 15, lean = wind((k * 37) % w) > 0.5 ? 2 : 1, x = Math.floor(noise2(k, 96) * (w + 40)) - 20 + Math.floor((y * lean) / 5), a = Math.round((0.14 + 0.07 * (k % 3)) * 256); box(x, Math.round(y), 1, 4, DROP, a); box(x + 1, Math.round(y) + 4, 1, 3, DROP, a); }
   context.putImageData(scene.frame, 0, 0);
 }
 // ---- The floor ------------------------------------------------------------------
@@ -4850,14 +4845,12 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-desk:has(.po-pane:hover) .po-station:hover::before { background: transparent; }
 .po-screen:not([data-small]) { font-size: calc(2.5px * var(--s) + 2px); }
 
-/* The running command, large and wrapped; types out, then ends in a tick or a cross. */
+/* The running command types out, then ends in a tick or a cross. */
 .po-screen:not([data-small]) > .po-sline { flex: none; }
-.po-screen:not([data-small]) > .po-sline[data-cur] { align-items: flex-start; }
-.po-screen:not([data-small]) > .po-sline[data-cur] > .po-ell { white-space: normal; overflow-wrap: anywhere; animation: po-typeout 600ms steps(24); }
+.po-screen:not([data-small]) > .po-sline[data-cur] > .po-ell { animation: po-typeout 600ms steps(24); }
 .po-screen > .po-sline[data-cur] { color: #fff; }
 .po-screen > .po-sline[data-cur="failed"], .po-sline[data-cur="failed"] { color: #ffb3b3; }
-.po-ell > .po-cursor { display: inline-block; margin-left: 4px; vertical-align: -1px; }
-.po-end { margin-left: 6px; font-weight: 700; }
+.po-end { flex: none; margin-left: 2px; font-weight: 700; }
 .po-end[data-end="completed"] { color: #5fe08a; }
 .po-end[data-end="failed"] { color: #ff6b6b; }
 @keyframes po-typeout { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
@@ -4915,11 +4908,8 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-room[data-small] .po-desk { min-width: 0; }
 .po-screen[data-small] { gap: 3px; flex-direction: column; align-items: stretch; justify-content: flex-end; padding: 2px 4px; font-size: 9.5px; line-height: 1.25; }
 .po-screen[data-small] > .po-sline { flex: none; }
-.po-screen[data-small]:not([data-split]) > .po-sline[data-cur] > .po-ell { white-space: normal; overflow-wrap: anywhere; }
 .po-screen[data-small][data-split] { justify-content: center; }
-/* The whole screen fills from the bottom; steps that don't fit wrap into a column past its edge. */
-.po-screen:not([data-split]) { flex-flow: column-reverse wrap; justify-content: flex-start; align-content: flex-start; gap: 0 10px; padding-block: 1px 2px; }
-.po-screen:not([data-split]) > .po-sline { width: 100%; }
+.po-screen:not([data-split]) { gap: 0; padding-block: 1px 2px; }
 
 /* About this page, beside the gear. */
 .po-infoWrap { position: relative; display: inline-flex; }
