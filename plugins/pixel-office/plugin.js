@@ -3975,9 +3975,10 @@ function parkArt(w, tall, now, signs) {
   });
 }
 // ---- The park behind the glass -----------------------------------------------------
-// Drawn on a canvas at the office's art pixel, ten frames a second: sky and sun, hills, a pond, a lawn
-// and five kinds of tree. Now and then a soft gust crosses from left to right; trees, grass, leaves and
-// rain follow it. Between gusts only the clouds, the pond's glints and rain move.
+// Drawn on a canvas at the office's art pixel, ten frames a second: a dense forest that opens on the
+// right to a lake, with mountains behind it. Now and then a soft gust crosses from left to right; the
+// near trees, grass, leaves and rain follow it. Between gusts only the clouds, the lake's glints and
+// rain move. All that stands still is painted once, into the scene's `back`.
 const PARK_FPS = 10;
 const SETTLE_MS = 150;
 const GUST_MS = 10 * 1000;
@@ -4006,57 +4007,87 @@ class Pixels {
   }
   paint(context) { context.putImageData(new ImageData(this.data, this.w, this.h), 0, 0); }
 }
-// Leaves in five tones, from the shade to the sun.
+// Leaves in seven tones, from the deep shade under a clump to the sun on top of it.
 const LEAVES = {
-  oak: ["#1c4638", "#2c653d", "#478a42", "#7bb04c", "#c0d968"],
-  pine: ["#12363a", "#1d4f48", "#2f6b52", "#4e8a5f", "#86b47b"],
-  birch: ["#46632f", "#65823a", "#88a045", "#adb758", "#d3cd80"],
-  blossom: ["#6b4059", "#8f5a74", "#b37a8d", "#d0a0a9", "#e8c9c8"],
-  maple: ["#5f3127", "#86482e", "#ab6a38", "#c98f4c", "#e3bd7c"],
+  oak: ["#06262f", "#0b423d", "#17614a", "#3a8448", "#74ad45", "#b2cd4e", "#e6ec72"],
+  pine: ["#05222f", "#08383d", "#105048", "#206a50", "#43885a", "#78aa62", "#b4cd7c"],
+  birch: ["#17323a", "#28533f", "#4b7640", "#7d9d41", "#b0bd48", "#dcd75c", "#f6ee92"],
+  maple: ["#33192a", "#5d2529", "#8f3a29", "#bf5a2c", "#de8638", "#f2b552", "#fbdf8a"],
 };
 const LAWN = ["#2f6a48", "#458650", "#64a258", "#8bbd62", "#b9d77a"];
-const BARK = { oak: ["#3d2a22", "#5f4330", "#8a6646"], pine: ["#3a2822", "#573c2c", "#7a573c"], birch: ["#8f9496", "#d9dcd8", "#fbfaf2"], blossom: ["#38262a", "#573b3a", "#7f5a50"], maple: ["#37261f", "#59402f", "#836045"] };
-// A tree `high` px tall. `sun` runs from -1 (light from the left) to 1; `far` pales it towards the haze.
+const RED = ["#2c1c22", "#4e2722", "#74402c", "#9c5a38", "#c98452"];
+const BARK = { oak: RED, maple: RED, pine: ["#291a20", "#472520", "#683828", "#8a4e32", "#b07146"], birch: ["#4f5560", "#878d93", "#bcc0bf", "#e4e5de", "#fdfcf4"] };
+// Where the clumps sit, back to front: across and up from the foot, and their radius, all as shares of the height.
+const CROWNS = {
+  oak: [[-0.13, 0.86, 0.12], [0.1, 0.88, 0.12], [-0.29, 0.74, 0.12], [0.28, 0.76, 0.125], [0, 0.76, 0.13], [-0.36, 0.59, 0.105], [0.37, 0.6, 0.11], [-0.15, 0.63, 0.13], [0.17, 0.62, 0.125], [-0.25, 0.48, 0.105], [0.28, 0.48, 0.11], [0.02, 0.51, 0.1]],
+  maple: [[0, 0.89, 0.1], [-0.14, 0.79, 0.12], [0.15, 0.8, 0.115], [0, 0.7, 0.13], [-0.27, 0.64, 0.115], [0.27, 0.65, 0.12], [-0.12, 0.55, 0.12], [0.15, 0.54, 0.12], [-0.29, 0.47, 0.1], [0.3, 0.47, 0.095]],
+  bush: [[0, 0.68, 0.32], [-0.52, 0.5, 0.3], [0.5, 0.46, 0.3], [-0.24, 0.32, 0.3], [0.27, 0.3, 0.3], [-0.72, 0.24, 0.24], [0.74, 0.22, 0.24]],
+  birch: [[0.01, 0.91, 0.08], [-0.09, 0.82, 0.085], [0.1, 0.79, 0.09], [-0.03, 0.71, 0.09], [-0.17, 0.66, 0.085], [0.17, 0.63, 0.09], [0.03, 0.58, 0.085], [-0.15, 0.5, 0.08], [0.15, 0.46, 0.075]],
+};
+// A tree or bush `high` px tall. `sun` runs from -1 (light from the left) to 1; `far` pales it towards the haze.
 function growTree(kind, high, seed, sun, tint) {
-  const rand = (k) => noise2(seed * 31 + k, seed * 7 + 5);
-  const wide = { oak: 0.86, maple: 0.8, blossom: 0.94, birch: 0.5, pine: 0.56 }[kind] * high;
-  const w = Math.ceil(wide) + 14 + Math.ceil(high / 4), h = high + 2, cx = Math.floor(w / 2);
-  const tones = LEAVES[kind].map((hex) => tint(rgb(hex))), bark = BARK[kind].map((hex) => tint(rgb(hex)));
+  const rand = (k) => noise2(seed * 31 + k, seed * 7 + 5), jig = (k, by) => (rand(k) - 0.5) * by;
+  const pine = kind === "pine", birch = kind === "birch", bush = kind === "bush", small = high < 34 && !bush;
+  const w = Math.ceil({ oak: 1.02, maple: 0.84, birch: 0.56, pine: 0.66, bush: 2.1 }[kind] * high) + 14 + Math.ceil(high / 4), h = high + 2, cx = Math.floor(w / 2);
+  const tones = (LEAVES[kind] ?? LEAVES.oak).map((hex) => tint(rgb(hex))), bark = (BARK[kind] ?? RED).map((hex) => tint(rgb(hex)));
   const lx = Math.sign(sun || 1) * Math.max(0.4, Math.abs(sun)) * 0.75;
+  // The clumps. A pine's hang in tiers, wider towards the foot; the others follow CROWNS.
+  const clumps = [];
+  if (pine) {
+    const tiers = small ? 5 : 7;
+    for (let k = 0; k < tiers; k++) {
+      const f = k / (tiers - 1), reach = high * (0.02 + 0.25 * f), y = h - high * (0.93 - 0.69 * f), many = k === 0 ? 1 : small ? (f > 0.7 ? 3 : 2) : 2 + Math.round(f * 2.4), r = high * (small ? 0.1 : 0.074 + 0.02 * f);
+      for (let n = 0; n < many; n++) { const s = many === 1 ? 0 : (n / (many - 1)) * 2 - 1; clumps.push({ x: cx + s * reach + jig(k * 9 + n, high * 0.03), y: y + Math.abs(s) * high * 0.045, r, wide: many === 1 ? 0.8 : 1.35, tip: k === 0 }); }
+    }
+  } else CROWNS[kind].forEach(([x, up, r], k) => { if (!small || k % 2 === 0 || k > 8) clumps.push({ x: cx + (x + jig(k, 0.05)) * high * (rand(99) > 0.5 ? 1 : -1), y: h - (up + jig(k + 20, 0.04)) * high, r: r * high * (small ? 1.25 : 0.95 + jig(k + 40, 0.18)), wide: 1.12 }); });
+  const crownTop = Math.min(...clumps.map((c) => c.y - c.r)), crownFoot = Math.max(...clumps.map((c) => c.y + c.r));
   const phases = [0, 1].map((phase) => {
     const px = new Pixels(w, h);
-    const line = (x0, y0, x1, y1, thick) => { const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1); for (let k = 0; k <= n; k++) { const x = Math.round(x0 + ((x1 - x0) * k) / n), y = Math.round(y0 + ((y1 - y0) * k) / n); for (let t = 0; t < thick; t++) px.put(x + t, y, bark[thick === 1 ? 1 : lx < 0 ? (t === 0 ? 2 : t === thick - 1 ? 0 : 1) : t === thick - 1 ? 2 : t === 0 ? 0 : 1]); } };
-    const thick = Math.max(1, Math.round(high / (kind === "birch" ? 16 : 11)));
-    line(cx - Math.floor(thick / 2), h - 1, cx - Math.floor(thick / 2), Math.round(h - high * (kind === "pine" ? 0.5 : 0.62)), thick);
-    if (high > 24 && kind !== "birch" && kind !== "pine") for (let t = 0; t < 2; t++) px.put(cx - Math.floor(thick / 2) - 1 + t * (thick + 1), h - 1, bark[t]);
-    if (kind === "birch") for (let y = h - 3; y > h - high * 0.55; y -= 3 + Math.floor(3 * rand(y))) px.put(cx - Math.floor(thick / 2) + (y % 2 ? 0 : thick - 1), y, rgb("#5b5a58"));
-    const leaf = (x, y, light, edge) => {
-      const speck = noise2((x >> 1) + seed * 13 + phase * 97, y + seed * 3) - 0.5;
-      const still = noise2(x + seed * 17, y * 3 + seed) - 0.5;
-      const tone = Math.round(1.9 + light * 2.3 + (speck * 0.7 + still * 0.9) - (edge ? 0.8 : 0));
-      px.put(x, y, tones[clamp(tone, 0, 4)]);
+    // A limb that bends and tapers; its bark runs along it in broken ridges.
+    const limb = (x0, y0, x1, y1, from, to, bow = 0) => {
+      const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.5) || 1, flat = Math.abs(x1 - x0) > Math.abs(y1 - y0) * 1.3;
+      for (let k = 0; k <= n; k++) {
+        const t = k / n, half = (from + (to - from) * t) / 2, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t + bow * Math.sin(Math.PI * t);
+        for (let s = -half; s <= half; s += 0.5) {
+          const side = half < 0.6 ? 0 : s / half, ridge = noise2(Math.round(s) + seed * 3, Math.floor((flat ? x : y) / 5 + noise2(Math.round(s), seed) * 5)) - 0.5;
+          const tone = birch ? 3 + side * lx * 1.7 + ridge * 0.6 : 1.9 + side * (flat ? -1 : lx * 1.6) + ridge * (high > 34 ? 2.6 : 1);
+          px.put(Math.round(flat ? x : x + s), Math.round(flat ? y + s : y), bark[clamp(Math.round(tone), 0, 4)]);
+        }
+      }
     };
-    if (kind === "pine") {
-      const tiers = Math.max(3, Math.round(high / 9));
-      for (let k = tiers - 1; k >= 0; k--) {
-        const top = h - high + (k * high * 0.84) / tiers - 1, deep = (high * 0.84) / tiers + high * 0.09, reach = (wide / 2) * (0.24 + (0.76 * (k + 1)) / tiers);
-        for (let y = Math.max(0, Math.floor(top)); y < top + deep; y++) { const f = (y - top) / deep, half = reach * Math.pow(f, 0.85); for (let x = Math.ceil(cx - half); x <= cx + half; x++) { if (f > 0.75 && noise2(x + seed, k * 7) > 0.55 && f > 0.75 + 0.2 * noise2(x, seed)) continue; const side = (x - cx) / Math.max(1, reach); leaf(x, y, side * lx * 1.1 + 0.42 - f * 0.95, f > 0.85); } }
+    const foot = h - 1, girth = Math.max(small ? 2 : 3, high * (birch ? 0.055 : pine ? 0.075 : 0.115)), fork = h - high * (pine ? 0.8 : birch ? 0.55 : 0.34);
+    if (!pine && !bush) clumps.forEach((c, k) => { if (!small || k % 2) limb(cx + clamp((c.x - cx) * 0.12, -girth / 3, girth / 3), birch ? Math.min(foot - high * 0.25, c.y + high * 0.14) : fork + 2, c.x, c.y + c.r * 0.2, girth * (birch ? 0.4 : c.y > h - high * 0.56 ? 0.55 : 0.5), 1, birch ? 0 : high * 0.025); });
+    if (!bush) limb(cx, foot - high * 0.03, cx + jig(5, high * 0.03), birch ? h - high * 0.86 : fork, girth, pine || birch ? 1 : girth * 0.95);
+    // The foot flares into roots.
+    if (!small && !bush) {
+      for (let k = 0; k < 5; k++) { const s = k / 2 - 1, long = girth * (birch ? 0.9 : 1.6) * s * (1 + jig(k + 60, 0.5)); limb(cx + s * girth * 0.32, foot - high * (birch || pine ? 0.05 : 0.11), cx + long, foot - Math.abs(s) * 1.2 + (k % 2), girth * 0.42, 1, high * 0.012); }
+    } else if (small) { px.put(cx - Math.ceil(girth / 2) - 1, foot, bark[1]); px.put(cx + Math.ceil(girth / 2) + 1, foot, bark[1]); }
+    if (birch) for (let y = foot - 3; y > h - high * 0.8; y -= 3 + Math.floor(4 * rand(y))) { const left = rand(y + 7) > 0.5; for (let d = 0; d < (small ? 1 : 2 + Math.round(rand(y + 3))); d++) px.put(Math.round(cx + (left ? -girth / 2 + d : girth / 2 - d)), y, bark[0]); }
+    // Each clump: dark all through, then leaves laid from its foot up, brighter towards the sun.
+    clumps.forEach((c, n) => {
+      const rx = c.r * c.wide, ry = c.r * (pine ? 0.92 : 0.94), size = small ? 1 : 2;
+      const rim = (a) => 0.8 + 0.46 * softNoise(8 + Math.cos(a) * 3.2 + n * 9, 8 + Math.sin(a) * 3.2 + seed);
+      const inside = (dx, dy) => { const d = Math.hypot(dx, dy); return pine && !small ? d <= rim(Math.atan2(dy, dx)) && Math.abs(dx) < (c.tip ? 0.62 : 0.86 + 0.16 * softNoise(dy * 5 + n * 3 + 9, seed)) + 0.42 * dy : d <= rim(Math.atan2(dy, dx)); };
+      for (let y = Math.floor(c.y - ry * 1.2); y <= c.y + ry * 1.2; y++) for (let x = Math.floor(c.x - rx * 1.2); x <= c.x + rx * 1.2; x++) {
+        const dx = (x - c.x) / rx, dy = (y - c.y) / ry;
+        if (inside(dx, dy) && !(dy > 0.45 && noise2(x >> 1, y + seed) > 0.72)) px.put(x, y, tones[dy > 0.35 || noise2(x >> 1, y) > 0.6 ? 0 : 1]);
       }
-    } else {
-      const crown = { oak: [0.63, 0.35, 0.3], maple: [0.62, 0.32, 0.34], blossom: [0.68, 0.4, 0.23], birch: [0.62, 0.19, 0.36] }[kind];
-      const oy = h - high * crown[0], rx = high * crown[1], ry = high * crown[2];
-      const count = kind === "birch" ? 20 : high < 28 ? 9 : 30;
-      const clumps = Array.from({ length: count }, (_, k) => { const a = k * 2.4 + rand(k) * 0.8, d = Math.sqrt((k + 0.4) / count); return { x: cx + Math.cos(a) * rx * d * 0.86, y: oy + Math.sin(a) * ry * d * 0.86, r: high * (kind === "birch" ? 0.075 : high < 28 ? 0.13 : 0.1) * (0.85 + rand(k + 40) * 0.5) + 0.6 }; });
-      if (high > 20) clumps.filter((_, k) => k % 3 === 0).forEach((c) => line(cx, Math.round(h - high * 0.42), Math.round(c.x), Math.round(c.y), 1));
-      // Lower clumps first, so each upper one throws its dark foot over the next.
-      clumps.sort((a, b) => b.y - a.y);
-      for (const c of clumps) for (let y = Math.floor(c.y - c.r - 1); y <= c.y + c.r + 1; y++) for (let x = Math.floor(c.x - c.r - 1); x <= c.x + c.r + 1; x++) {
-        const dx = (x - c.x) / c.r, dy = (y - c.y) / (c.r * 0.86), d = Math.hypot(dx, dy);
-        if (d > 0.84 + 0.34 * noise2(x + seed * 5, y + seed * 11)) continue;
-        const own = dx * lx * 0.75 - dy * 0.72, whole = ((x - cx) / rx) * lx * 0.42 - ((y - oy) / ry) * 0.34;
-        leaf(x, y, own * 0.72 + whole, dy > 0.55 && d > 0.7);
+      const rows = Math.ceil(ry * 2.2), leaves = Math.ceil((rx * 2) / size);
+      for (let row = rows; row >= 0; row--) for (let k = 0; k <= leaves; k++) {
+        const id = n * 5000 + row * 90 + k, dx = (k / leaves) * 2.2 - 1.1 + jig(id, 1.6 / leaves), dy = (row / rows) * 2.2 - 1.1 + jig(id + 7, 0.1);
+        if (!inside(dx, dy) || noise2(id, seed) < 0.16 + clamp(dy) * 0.32) continue;
+        const x = Math.round(c.x + dx * rx), y = Math.round(c.y + dy * ry);
+        const whole = ((x - cx) / (w / 2)) * lx * 0.9 - ((y - crownTop) / (crownFoot - crownTop) - 0.5) * 1.1, patch = softNoise(x / 4 + seed, y / 2.8 + n * 5) - 0.5;
+        const stir = noise2(id, 77) > 0.86 ? phase * 0.7 : 0;
+        const tone = clamp(Math.round(3.25 + (dx * lx * 1.35 - dy * 1.9) * 1.35 + whole + patch * 3.4 + jig(id + 13, 1.3) + stir), 0, 6);
+        // A leaf: two pixels lying one way or the other, with its shade just below.
+        const slope = noise2(id, 5) > 0.5 ? 1 : 0;
+        if (size === 2) { px.put(x + 1, y + 1, tones[Math.max(0, tone - 2)]); px.put(x + 1, y - slope, tones[tone]); }
+        px.put(x, y, tones[tone]);
       }
-    }
+      // A few twigs show through.
+      if (!small && !pine) for (let k = 0; k < 4; k++) { const a = rand(n * 11 + k) * 6.3, d = 0.55 + 0.4 * rand(n * 7 + k), x = Math.round(c.x + Math.cos(a) * rx * d), y = Math.round(c.y + Math.abs(Math.sin(a)) * ry * d); px.put(x, y, bark[2]); px.put(x + (k % 2 ? 1 : -1), y - 1, bark[1]); }
+    });
     return px;
   });
   // Seven bends, from a little back to hard over: how far each row moves, the top most.
@@ -4093,12 +4124,15 @@ function parkScene({ w, tall, over, rain, hour, near }) {
   const light = lightOf(hour), { night, low, up } = light, dark = night > 0.6;
   const ground = over - Math.round(over * 0.3);
   const R = up ? 10 : 7;
-  const sx = Math.round(light.x * w), sy = Math.round(ground - 4 - (ground - R - 14) * Math.pow(light.high, 0.42));
+  // By night the moon stands over the lake.
+  const sx = Math.round((up ? light.x : 0.78 + 0.12 * light.x) * w), sy = Math.round(ground - 4 - (ground - R - 14) * (up ? Math.pow(light.high, 0.42) : 0.8 + 0.2 * light.high));
   let sky = skyAt(hour);
   if (rain) { const cloud = ["#7d8d9b", "#8f9da9", "#a1adb6", "#b2bcc3", "#c1c9cd"].map((hex) => rgb(hex).map((v, k) => v * Math.min(1, light.by[k] + 0.02) * (dark ? 0.62 : 1))); sky = sky.map((c, k) => blend(c, cloud[k], 0.85)); }
   const haze = blend(sky[3], sky[4], 0.4), calm = (c) => { const g = c[0] * 0.3 + c[1] * 0.55 + c[2] * 0.15; return blend(c, [g, g, g * 1.03], 0.2); };
   // Lit by the hour, a little greyer than the room, and paler the farther it stands.
   const tint = (far) => (c) => { const out = lit(calm(c), light).map((v) => v * (dark ? 0.72 : 0.94)); return blend(blend(out, haze, 0.1 + far * 0.86), rain ? [116, 130, 140].map((v, k) => v * light.by[k]) : haze, rain ? 0.2 : 0); };
+  // The trees keep more of their colour than the lawn does.
+  const leafy = (far, shade = 1) => (c) => { const out = lit(c, light).map((v) => v * shade * (dark ? 0.78 : 1)); return blend(out, rain ? [116, 130, 140].map((v, k) => v * light.by[k]) : haze, (rain ? 0.18 : 0.02) + far * 0.8); };
   const back = new Pixels(w, tall);
   const glow = up ? blend(rgb("#fff7da"), rgb("#ffcf8a"), low) : rgb("#b9c6f2");
   for (let y = 0; y < ground + 3; y++) for (let x = 0; x < w; x++) {
@@ -4112,39 +4146,77 @@ function parkScene({ w, tall, over, rain, hour, near }) {
     const moon = noise2((x + 40) >> 2, (y + 30) >> 2) > 0.68 ? "#cfcbb6" : "#f4eed2";
     back.put(sx + x, sy + y, up ? blend(rgb(d < R - 3 ? "#fffdf0" : d < R - 1 ? "#fff2b8" : "#ffe08a"), rgb(d < R - 3 ? "#fff0c0" : "#ffb765"), low * 0.8) : rgb(moon));
   }
-  // Three lines of hills
-  [[27, 0.84, 46, 0.2], [18, 0.68, 30, 1.7], [10, 0.5, 20, 4.1]].forEach(([rise, far, wave, off], n) => {
-    const tones = ["#2f5a55", "#41705b", "#5c8763", "#7f9f6c"].map((hex) => tint(far)(rgb(hex)));
-    const top = (x) => ground - Math.round((rise * over) / 88 + 5 * Math.sin(x / wave + off) + 2.4 * Math.sin(x / (wave * 0.37) + off * 2) + (n === 2 ? 3.4 * softNoise(x / 2.2, 77) : 0));
-    for (let x = 0; x < w; x++) for (let y = Math.max(6, top(x)); y < ground + 4; y++) { const slope = (top(x + 3) - top(x - 3)) * (sx > x ? 1 : -1), deep = (y - top(x)) / 14; back.put(x, y, tones[clamp(Math.round(2.4 - deep - slope * 0.2 + (ordered(x, y) - 0.5) * 1.2 + (noise2(x >> 1, y) - 0.5)), 0, 3)]); }
+  const bare = new Uint32Array(back.data.buffer).slice();
+  // The land: forest from the left, a lake to the right of it that runs out of the window, mountains behind.
+  const size = over / 88, shoreX = w * 0.61, deepEnd = ground + 42 * size, flat = new Uint32Array(back.data.buffer);
+  const lake = (x, y) => Math.min((x - shoreX + 8 * Math.sin((Math.PI * (y - ground)) / (46 * size)) * size + 9 * (softNoise(y / 5, 31) - 0.5) + 5 * (softNoise(y / 1.7, 33) - 0.5)) / 6, deepEnd - y + 5 * Math.sin(x / 23) + 3 * (softNoise(x / 6, 35) - 0.5));
+  // Two ranges. Each peak is a ridge with a sunny and a shaded side; the higher ones keep their snow.
+  [[0.36, 0.095, [[0.64, 0.6], [0.745, 0.84], [0.82, 0.48], [0.905, 1], [0.995, 0.72]], ["#2b3a5a", "#435677", "#667898", "#8c99b0"]], [0.3, 0.1, [[0.69, 0.34], [0.84, 0.42], [0.92, 0.3], [1.02, 0.5]], ["#2f4d5a", "#416469", "#5d8073", "#7f9c7e"]]].forEach(([far, spread, peaks, tones], n) => {
+    const rock = tones.map((hex) => tint(far)(rgb(hex))), snow = ["#93a9cb", "#c3d1e6", "#fbfcff"].map((hex) => tint(far * 0.3)(rgb(hex)));
+    for (let x = 0; x < w; x++) {
+      let top = 0, peak = 0;
+      for (const [at, up] of peaks) { const high = up * (ground - 14), reach = Math.max(spread * w, high * 0.95), here = high * Math.pow(clamp(1 - Math.abs(x - at * w) / reach), 1.05); if (here > top) { top = here; peak = at * w; } }
+      top += (softNoise(x / 7, 91 + n) - 0.5) * 7 * size + (softNoise(x / 2.5, 95 + n) - 0.5) * 3;
+      const sunny = sx > peak ? 1 : -1;
+      for (let y = Math.max(7, Math.round(ground - top)); y < ground + 2; y++) {
+        const down = y - (ground - top), rib = softNoise((x - peak) / 5 + down * 0.24 * Math.sign(x - peak), 60 + n + y / 13) - 0.5;
+        const face = (x - peak + (softNoise(y / 4, peak) - 0.5) * 13) * sunny > 0 ? 1 : 0;
+        const tone = clamp(Math.round(0.7 + face * 1.5 + rib * 2.6 + (ordered(x, y) - 0.5) * 0.5), 0, 3);
+        const cap = n === 0 && ground - y > (ground - 14) * (0.6 + 0.2 * softNoise(x / 3.5, 17)) - rib * 8;
+        back.put(x, y, blend(cap ? snow[tone > 2 ? 2 : tone > 0 && face ? 2 : tone > 0 ? 1 : 0] : rock[tone], haze, clamp((y - ground + 16) / 16) * 0.35));
+      }
+    }
   });
-  const trees = [];
-  const add = (kind, x, base, size, far, seed) => trees.push({ x, base, far, tree: growTree(kind, Math.round(size), seed, clamp(((sx - x) / w) * 2.4, -1, 1), tint(far)) });
-  const kinds = ["oak", "pine", "maple", "birch", "oak", "pine", "blossom"];
-  for (let x = 3, k = 0; x < w; k++, x += 11 + Math.floor(noise2(k, 21) * 15)) add(kinds[(k * 3 + (k % 2)) % 7], x, ground + 2 + (k % 2) * 2, over * (0.2 + 0.15 * noise2(k, 22)), 0.56, 300 + k);
-  [0.035, 0.12, 0.2, 0.29, 0.4, 0.61, 0.7, 0.775, 0.925, 0.975].forEach((at, k) => add(["pine", "oak", "birch", "pine", "oak", "pine", "oak", "birch", "maple", "pine"][k], Math.round(at * w), ground + 9 + (k % 3) * 4, over * (0.46 + 0.14 * noise2(k, 31)), 0.27, 60 + k));
-  near.forEach((at, k) => add(["oak", "birch", "maple", "pine", "blossom"][k % 5], Math.round(at), Math.min(tall - 14, ground + 34 + (k % 2) * 5), over * 0.98, 0.05, 11 + k));
-  const lawnTones = (far) => LAWN.map((hex) => tint(far)(rgb(hex)));
-  const deepTones = [0.46, 0.34, 0.22, 0.13, 0.07].map(lawnTones);
+  // A few grown trees per layer, set down again and again: growing is the dear part.
+  const grove = (kinds, high, far, seed, shade) => kinds.map((kind, k) => growTree(kind, Math.round(high * (0.84 + 0.34 * noise2(k, seed))), seed + k, clamp(((sx - shoreX / 2) / w) * 2.4, -1, 1), leafy(far, shade)));
+  const set = (tree, x, base) => { const { x: px, y: py, c } = tree.phases[0], left = Math.round(x) - tree.cx, top = Math.round(base) - tree.h + 1; for (let k = 0; k < c.length; k++) { const tx = left + px[k], ty = top + py[k]; if (tx >= 0 && tx < w && ty >= 0 && ty < tall) flat[ty * w + tx] = c[k]; } };
+  // Gaps come in runs: a close cluster, then a wider step.
+  const strew = (from, to, gap, seed, each) => { for (let x = from, k = 0; x < to; k++) { each(x, k, noise2(k, seed + 1)); x += gap * (noise2(k, seed) > 0.7 ? 1.5 : 0.45 + 0.5 * noise2(k, seed + 2)); } };
+  const pick = (list, k, seed) => list[Math.floor(noise2(k, seed) * list.length)];
+  // The far bank, and the back of the forest: a hazy row of crowns, then a dark one.
+  const bank = grove(["pine", "bush", "pine", "bush"], 9 * size + 2, 0.3, 400, 0.8);
+  for (let x = Math.round(shoreX - 30); x < w; x++) for (let y = Math.round(ground - (3 + 4 * softNoise(x / 6, 47)) * size); y < ground + 1; y++) back.put(x, y, leafy(0.3)(rgb(noise2(x >> 1, y) > 0.6 ? "#1f5a4a" : "#123f42")));
+  strew(shoreX - 20, w + 8, 7 * size + 1, 401, (x, k) => set(pick(bank, k, 402), x, ground + 1));
+  const gloom = ["#0a2a30", "#0e3a38", "#154a3e", "#22603f"].map((hex) => leafy(0.1)(rgb(hex)));
+  const rows = [[["oak", "pine", "oak", "pine", "oak"], 0.66, 0.4, 15, 410, 2, 0.98], [["oak", "pine", "oak", "birch", "oak", "maple", "pine"], 0.66, 0.17, 17, 420, 7, 0.95]];
+  rows.forEach(([kinds, share, far, gap, seed, foot, edge], n) => {
+    const wood = grove(kinds, over * share, far, seed, n ? 0.74 : 0.86);
+    if (n) for (let x = 0; x < shoreX; x++) for (let y = Math.round(ground - over * (0.2 + 0.1 * softNoise(x / 9, 44)) * clamp((shoreX - x) / 26)); y < ground + 8; y++) back.put(x, y, gloom[clamp(Math.round(softNoise(x / 4, y / 5) * 3.4 - 0.6), 0, 3)]);
+    strew(-6, shoreX * edge, gap * size + 2, seed + 1, (x, k, r) => set(pick(wood, k, seed + 3), x, ground + foot * size + r * 5));
+  });
+  const deepTones = [0.4, 0.3, 0.2, 0.12, 0.07].map((far) => LAWN.map((hex) => tint(far)(rgb(hex))));
   const zone = (y) => clamp(Math.floor(((y - ground) / 44) * 5), 0, 4);
-  const pathTones = ["#a08663", "#bda37c", "#d2bf99"].map((hex) => tint(0.12)(rgb(hex)));
-  const pond = { x: 0.5 * w, y: ground + 11, rx: Math.min(96, w * 0.15), ry: 6.5 };
-  const way = (x) => ground + 25 + 5 * Math.sin(x / 52) + 2.4 * Math.sin(x / 18);
-  const wet = (x, y) => Math.pow((x - pond.x) / pond.rx, 2) + Math.pow((y - pond.y) / pond.ry, 2) + 0.3 * (softNoise(x / 8, y / 2) - 0.5);
+  const sand = ["#6f6650", "#a3936c", "#cdbb8c"].map((hex) => tint(0.12)(rgb(hex))), deep = tint(0.05)(rgb("#1d5a70")), pale = sky[4];
+  const mirror = flat.slice(), own = (at) => [mirror[at] & 255, (mirror[at] >> 8) & 255, (mirror[at] >> 16) & 255];
   for (let y = ground; y < tall; y++) for (let x = 0; x < w; x++) {
-    let tone = 2.3 + (softNoise(x / 22, y / 5.5) - 0.5) * 2.5 + (ordered(x, y) - 0.5) * 0.9;
-    for (const { x: tx, base, tree, far } of trees) if (far < 0.4) { const reach = tree.high * 0.4, ex = tx - light.slant * tree.high * 0.3; if (Math.abs(x - ex) < reach * 1.4 && Math.pow((x - ex) / reach, 2) + Math.pow((y - base) / (reach * 0.26), 2) < 1 + (noise2(x, y) - 0.5) * 0.6) tone -= 1.4; }
-    let c = deepTones[zone(y)][clamp(Math.round(tone), 0, 4)];
-    if (y >= way(x) && y < way(x) + 6) c = pathTones[clamp(Math.round(1 + (softNoise(x / 4, y / 1.5) - 0.5) * 2 - (tone < 1.3 ? 1 : 0)), 0, 2)];
-    const water = wet(x, y);
-    if (water < 1.2 && water >= 1) c = pathTones[0];
-    if (water < 1) c = blend(sky[clamp(4 - Math.round(((y - pond.y + pond.ry) / (2 * pond.ry)) * 3), 1, 4)], tint(0)(rgb("#2f6480")), 0.4 + (ordered(x, y) > 0.6 ? 0.1 : 0));
-    back.put(x, y, c);
+    const wet = lake(x, y);
+    if (wet > 0) {
+      // Still water: the far bank and the peaks upside down, broken by flat ripples.
+      const down = y - ground, sway = Math.round((softNoise(x / 9, y * 1.3) - 0.5) * (1 + down / 5)), from = Math.max(8, ground - 1 - Math.round(down * 1.25));
+      const seen = own(from * w + clamp(x + sway, 0, w - 1)), ripple = softNoise(x / 11, y * 1.7 + 7);
+      let c = blend(seen, deep, clamp(0.36 + down / 90 + (ordered(x, y) - 0.5) * 0.08));
+      if (ripple > 0.74) c = blend(c, pale, 0.3); else if (ripple < 0.2) c = blend(c, deep, 0.35);
+      if (!rain && Math.abs(x - sx) < 3 + down / 3 && ripple > 0.5) c = blend(c, glow, up ? 0.35 : 0.55);
+      if (wet < 1) c = blend(c, sand[2], 0.5);
+      back.put(x, y, c); continue;
+    }
+    if (y < ground + 9 && x < shoreX - 30 * size) continue;
+    let tone = 1.5 + (softNoise(x / 17, y / 5) - 0.5) * 2.6 + (ordered(x, y) - 0.5) * 0.9 + clamp((x - shoreX * 0.8) / (w * 0.2)) * 0.9;
+    back.put(x, y, wet > -1.6 && noise2(x, y) > 0.12 ? sand[clamp(Math.round(1 + (noise2(x >> 1, y) - 0.5) * 2.4), 0, 2)] : tone < 0.7 ? gloom[clamp(Math.round(tone * 2 + 1.4), 0, 3)] : deepTones[zone(y)][clamp(Math.round(tone), 0, 4)]);
   }
-  for (let k = 0; k < w / 7; k++) { const x = Math.floor(noise2(k, 51) * w), y = ground + 16 + Math.floor(noise2(k, 52) * (tall - ground - 26)); if (wet(x, y) > 1.4) { const c = tint(0.05)(rgb(["#e9e6da", "#e5c763", "#d98a9c", "#a593cf"][k % 4])); back.put(x, y, c); if (k % 3 === 0) back.put(x + 1, y, c); } }
-  const lamps = night > 0.25 ? Array.from({ length: Math.round(w / 74) }, (_, k) => 30 + k * 74) : [];
-  for (const x of lamps) { const y = ground + 13; for (let dy = -20; dy < 24; dy++) for (let dx = -22; dx <= 22; dx++) { const d = Math.hypot(dx, dy * 1.15) / 22; if (d < 1 && (1 - d) * 0.9 > ordered(x + dx, y + dy) * 0.6) back.put(x + dx, y + dy, rgb("#ffbf62"), (0.3 * (1 - d) + 0.05) * night); } }
-  const shafts = [0, 1].map((phase) => { const px = new Pixels(w, tall); if (!up || rain) return px.dots(); for (let y = 6; y < tall; y++) for (let x = 0; x < w; x++) { const d = Math.hypot(x - sx, y - sy); if (d > 210) continue; const a = Math.atan2(y - sy, x - sx), ray = Math.sin(a * 11 + phase * 1.7) + Math.sin(a * 23 + 2 + phase * 3), force = clamp((ray - 0.35) * 0.9) * clamp(1 - d / 210) * 0.34 + Math.exp(-d / 26) * 0.3, step = Math.floor(force * 10 + ordered(x, y) * 0.9) / 10; if (step > 0 && d > R) px.put(x, y, blend(rgb("#fff8de"), rgb("#ffcf8c"), low), clamp(step, 0, 0.55)); } return px.dots(); });
+  // Undergrowth along the forest's foot and down the bank.
+  const brush = grove(["bush", "bush", "bush", "bush"], 15 * size + 2, 0.1, 430);
+  [[11, 13, 440], [19, 19, 450], [33, 24, 460], [47, 30, 470]].forEach(([foot, gap, seed]) => strew(-4, w, gap * size + 3, seed, (x, k, r) => { const y = ground + foot * size + r * 7; if (y < tall - 8 && lake(x + 15 * size, y) < -0.6 && lake(x - 15 * size, y - 3) < -0.6 && lake(x, y - 9 * size) < -0.4) set(pick(brush, k, seed + 3), x, y); }));
+  // Only these move in a gust: the near trees where the desks leave a gap, and the bushes at their feet.
+  const trees = [], lean = (x) => clamp(((sx - x) / w) * 2.4, -1, 1);
+  const add = (kind, x, base, high, far, seed) => trees.push({ x: Math.round(x), base: Math.min(tall - 12, Math.round(base)), far, tree: growTree(kind, Math.round(high), seed, lean(x), leafy(far)) });
+  near.forEach((at, k) => { if (at < shoreX + w * 0.07) { add(["pine", "oak", "oak", "birch", "maple"][k % 5], at, ground + 33 * size + (k % 2) * 4, over * (0.94 + 0.08 * noise2(k, 36)), 0.03, 11 + k); add("bush", at + (k % 2 ? 24 : -22) * size, ground + 37 * size + (k % 2) * 4, 15 * size + 2, 0.03, 90 + k); } });
+  [[0.13, "oak", 0.86], [0.225, "birch", 0.78], [0.43, "oak", 0.84], [0.52, "maple", 0.7]].forEach(([at, kind, high], k) => { if (near.every((x) => Math.abs(x - at * w) > 26 * size)) add(kind, at * w, ground + (19 + (k % 3) * 4) * size, over * high, 0.08, 40 + k); });
+  // The top of the land in each column: the clouds pass behind it.
+  const skyline = new Int16Array(w).fill(ground);
+  for (let x = 0; x < w; x++) { let y = 6; while (y < ground && flat[y * w + x] === bare[y * w + x]) y++; skyline[x] = y; }
+  const glints = Array.from({ length: 90 }, (_, k) => ({ x: Math.round(shoreX - 20 + noise2(k, 81) * (w - shoreX + 20)), y: Math.round(ground + 3 + noise2(k, 82) * (deepEnd - ground)), wide: 3 + (k % 4) })).filter(({ x, y, wide }) => lake(x, y) > 1.5 && lake(x + wide + 2, y) > 1.5).slice(0, 30);
+  const shafts = [0, 1].map((phase) => { const px = new Pixels(w, tall); if (!up || rain) return px.dots(); for (let y = 6; y < tall; y++) for (let x = 0; x < w; x++) { const d = Math.hypot(x - sx, y - sy); if (d > 210) continue; const a = Math.atan2(y - sy, x - sx), ray = Math.sin(a * 11 + phase * 1.7) + Math.sin(a * 23 + 2 + phase * 3), force = clamp((ray - 0.35) * 0.9) * clamp(1 - d / 210) * 0.34 + Math.exp(-d / 26) * 0.3, step = (Math.floor(force * 10 + ordered(x, y) * 0.9) / 10) * (y > skyline[x] ? 0.5 : 1); if (step > 0 && d > R) px.put(x, y, blend(rgb("#fff8de"), rgb("#ffcf8c"), low), clamp(step, 0, 0.55)); } return px.dots(); });
   // The glass: a thin veil, two shines a pane, and thick dark frames lit along one edge.
   const glass = new Pixels(w, tall), F = (hex) => lit(rgb(hex), light), post = F("#2a2d36"), edge = F("#444956"), shadow = F("#171920");
   const panes = Math.max(2, Math.round(w / 72));
@@ -4158,14 +4230,14 @@ function parkScene({ w, tall, over, rain, hour, near }) {
     for (let n = 0; n < 8; n++) { const r = 4.6 + noise2(k * 9 + n, 72) * 5, cx = 9 + (n * (wide - 12)) / 7, cy = 17 - (n > 1 && n < 6 ? 5 * noise2(k + n, 76) + 1 : 0); for (let y = 0; y < 20; y++) for (let x = 0; x < wide + 8; x++) { const d = Math.hypot(x - cx, (y - cy) * 1.15); if (d < r) px.put(x, y, base[y > 16 ? 0 : (cy - y) / r > ordered(x, y) * 0.55 - 0.05 ? 2 : 1]); } }
     return { at: k * 120 + noise2(k, 73) * 50, y: 7 + Math.floor(noise2(k, 74) * Math.max(4, ground - 44)), speed: 1.6 + noise2(k, 75), art: px.dots() };
   });
-  const tufts = Array.from({ length: Math.round((w * (tall - ground)) / 26) }, (_, k) => { const x = Math.floor(noise2(k, 41) * w), y = ground + 5 + Math.floor(noise2(k, 42) * (tall - ground - 16)); return { x, y, blowAt: x + (y - ground) * 0.6, tones: deepTones[zone(y)].map((c) => packed(c)), tone: noise2(k, 43) > 0.55 ? 3 : 1, high: y > ground + 40 ? 4 : y > ground + 20 ? 3 : 1 }; }).filter(({ x, y }) => wet(x, y) > 1.3 && (y < way(x) - 1 || y > way(x) + 9));
+  const tufts = Array.from({ length: Math.round((w * (tall - ground)) / 34) }, (_, k) => { const x = Math.floor(noise2(k, 41) * w), y = ground + 5 + Math.floor(noise2(k, 42) * (tall - ground - 16)); return { x, y, blowAt: x + (y - ground) * 0.6, tones: deepTones[zone(y)].map((c) => packed(c)), tone: noise2(k, 43) > 0.55 ? 3 : 1, high: y > ground + 40 ? 4 : y > ground + 20 ? 3 : 1 }; }).filter(({ x, y }) => y > ground + 22 * size && lake(x, y) < -1.5);
   // Back to front: the grass behind each tree, then the tree.
   trees.sort((a, b) => a.base - b.base);
   const layers = []; let done = 0;
   for (const tree of trees) { layers.push({ tufts: tufts.filter(({ y }) => y >= done && y < tree.base), tree }); done = Math.max(done, tree.base); }
   layers.push({ tufts: tufts.filter(({ y }) => y >= done) });
   const frame = new ImageData(w, tall);
-  return { w, tall, ground, dark, rain, low, light, pond, sky, back: new Uint32Array(back.data.buffer), frame, out: new Uint32Array(frame.data.buffer), layers, shafts, glass, puffs, lamps, panes, leaves: ["#d08a45", "#b9a24e", "#c96a3a", "#d79aa4"].map((hex) => packed(tint(0.05)(rgb(hex)))) };
+  return { w, tall, ground, dark, rain, low, light, skyline, glints, sky, back: new Uint32Array(back.data.buffer), frame, out: new Uint32Array(frame.data.buffer), layers, shafts, glass, puffs, panes, leaves: ["#d08a45", "#b9a24e", "#c96a3a", "#d79aa4"].map((hex) => packed(tint(0.05)(rgb(hex)))) };
 }
 // A colour as the one number a pixel of image data holds.
 const packed = (c) => { const [r, g, b] = c.map((v) => clamp(Math.round(v), 0, 255)); return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0; };
@@ -4174,11 +4246,11 @@ const mixed = (under, c, a) => {
   const b = 256 - a;
   return 0xff000000 | (((Math.imul(c & 0xff00ff, a) + Math.imul(under & 0xff00ff, b)) >>> 8) & 0xff00ff) | (((Math.imul(c & 0xff00, a) + Math.imul(under & 0xff00, b)) >>> 8) & 0xff00);
 };
-const INK = packed([21, 24, 42]), LAMP = packed([255, 227, 163]), GLINT = packed([255, 200, 120]), DROP = packed([205, 222, 245]);
+const INK = packed([21, 24, 42]), GLINT = packed([255, 200, 120]), DROP = packed([205, 222, 245]);
 // One frame of the park. It is mixed in memory and handed to the canvas once: thousands of small
 // canvas calls a frame cost several times as much.
 function drawPark(context, scene, ms) {
-  const { w, tall, ground, dark, rain, pond, light, out } = scene;
+  const { w, tall, ground, dark, rain, skyline, light, out } = scene;
   const beat = Math.floor(ms / 100), turn = (ms % GUST_EVERY_MS) / GUST_MS;
   const winds = Float32Array.from({ length: w + Math.ceil(tall * 0.6) + 1 }, (_, x) => windAt(x, w, ms, rain)), wind = (x) => winds[clamp(Math.round(x), 0, winds.length - 1)];
   const dot = (x, y, c) => { if (x >= 0 && x < w && y >= 0 && y < tall) out[y * w + x] = c; };
@@ -4187,10 +4259,10 @@ function drawPark(context, scene, ms) {
   const veil = dark ? 154 : 230;
   for (const { art, at, speed, y } of scene.puffs) {
     const left = Math.round((at + (ms / 2000) * speed) % (w + 100)) - 80;
-    for (let k = 0; k < art.c.length; k++) { const px = left + art.x[k], py = y + art.y[k]; if (px >= 0 && px < w && py >= 6 && py < ground - 16) out[py * w + px] = mixed(out[py * w + px], art.c[k], veil); }
+    for (let k = 0; k < art.c.length; k++) { const px = left + art.x[k], py = y + art.y[k]; if (px >= 0 && px < w && py >= 6 && py < skyline[px]) out[py * w + px] = mixed(out[py * w + px], art.c[k], veil); }
   }
   const glint = dark ? GLINT : packed(scene.sky[4]);
-  for (let k = 0; k < 26; k++) { const x = pond.x + (noise2(k, 81) - 0.5) * 1.4 * pond.rx, blow = wind(x); if (Math.sin(beat / 20 + k * 2.1 + blow) > 0.25) box(Math.round(x + blow * 4), Math.round(pond.y - 4 + (k % 9)), 3 + (k % 4), 1, glint, dark ? 90 : 205); }
+  scene.glints.forEach(({ x, y, wide }, k) => { const blow = wind(x); if (Math.sin(beat / 20 + k * 2.1 + blow) > 0.25) box(Math.round(x + blow * 2), y, wide, 1, glint, dark ? 90 : 190); });
   for (const { tufts, tree: one } of scene.layers) {
     for (const { x, y, blowAt, tones, tone, high } of tufts) {
       const blow = wind(blowAt), lean = blow > 0.75 ? 2 : blow > 0.34 ? 1 : 0, c = tones[blow > 0.62 ? 4 : tone];
@@ -4203,7 +4275,6 @@ function drawPark(context, scene, ms) {
     const left = x - tree.cx, top = base - tree.h + 1;
     for (let k = 0; k < art.c.length; k++) dot(left + art.x[k] + bend[art.y[k]], top + art.y[k], art.c[k]);
   }
-  for (const x of scene.lamps) { box(x, ground + 12, 1, 17, INK); box(x - 1, ground + 28, 3, 1, INK); box(x - 1, ground + 8, 3, 4, LAMP); box(x - 2, ground + 7, 5, 1, INK); }
   const front = (turn * (w / 2 + 190) - 40) * 2;
   for (let k = 0; k < 8; k++) { const x = front - 8 - noise2(k, 91) * 130 + 12 * Math.sin(turn * 21 + k), y = 16 + noise2(k, 92) * (ground + 22) + 9 * Math.sin(turn * 26 + k * 1.7) + turn * 10, flat = (Math.floor(beat / 3) + k) % 3; box(Math.round(x), Math.round(y), flat ? 3 : 2, flat ? 1 : 2, scene.leaves[k % 4]); }
   if (!rain && light.up) {
