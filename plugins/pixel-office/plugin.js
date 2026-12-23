@@ -12,7 +12,7 @@
 // lines are read from the relay when shown, and a live turn's tool calls live
 // in memory only (README.md, "What it stores").
 
-export const inject = ["agents", "navigation", "pages", "react", "relay"];
+export const inject = ["agents", "conversation", "navigation", "pages", "react", "relay"];
 
 const STORE_PREFIX = "buzz-pixel-office.v1:";
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
@@ -49,6 +49,11 @@ const ASK_VIEWS = 24;
 const CLEARS = new Set(["👍", "✅", "✔", "☑", "👌", "🆗"]);
 // Messages the panel shows from the thread that waits on the viewer.
 const LAST_MESSAGES = 4;
+// Lines of text a message gets there, and the one that asks. Buzz's message
+// preview shows only a placeholder for a body longer than PREVIEW_CHARS.
+const MESSAGE_LINES = 6;
+const ASK_LINES = 10;
+const PREVIEW_CHARS = 4096;
 // The lobby beside the floor: 24rem, or a 168 px corner when the floor
 // needs room.
 const LOBBY_PX = 384;
@@ -1925,7 +1930,7 @@ export function apply(ctx) {
       }
       const read = () => {
         const snapshot = view.snapshot();
-        const list = [snapshot.root, ...(snapshot.replies ?? [])].filter((message) => message && str(message.content).trim());
+        const list = [snapshot.root, ...(snapshot.replies ?? [])].filter((message) => message && (str(message.content).trim() || message.attachments?.length));
         setMessages(list.sort(byTime).reverse());
       };
       const stop = view.subscribe(read);
@@ -1956,10 +1961,44 @@ export function apply(ctx) {
             h("span", { className: "text-body-sm po-msgWho po-ell" }, who(message.authorId)),
             h("time", { className: "text-caption text-subtle" }, time(stamp(message))),
           ),
-          h("p", { className: "text-body-sm po-m0 po-msgText" }, messageText(message.content)),
+          str(message.content).trim() && h(MessageText, { message, session, lines: asks ? ASK_LINES : MESSAGE_LINES }),
+          message.attachments?.length > 0 && h("p", { className: "text-caption text-subtle po-m0 po-msgFiles" }, icon("photo", 14), attachmentLine(message.attachments)),
           asks && h("div", { className: "po-msgAct" }, h(Button, { variant: "prominent", onClick: () => openThread(turn) }, icon("message-circle", 14), "Open thread")),
         );
       }),
+    );
+  }
+
+  // One message as the chat shows it, drawn by Buzz's own message body: no
+  // media, spoilers masked. It is cut by height, never inside a mark. Older
+  // hosts, and messages past the length Buzz previews, get plain text.
+  function MessageText({ message, session, lines }) {
+    const box = React.useRef(null);
+    const [cut, setCut] = React.useState(false);
+    const Body = ctx.conversation?.ui?.MessageBody;
+    const rich = Body?.supportsPreview === true && message.content.length <= PREVIEW_CHARS;
+    React.useLayoutEffect(() => {
+      const element = box.current;
+      if (!element) return;
+      const measure = () => {
+        setCut(element.scrollHeight > element.clientHeight + 1);
+        // A link below the cut can't be seen, so Tab skips it.
+        const end = element.getBoundingClientRect().bottom;
+        for (const link of element.querySelectorAll("a")) link.tabIndex = link.getBoundingClientRect().top < end - 4 ? 0 : -1;
+      };
+      measure();
+      if (typeof ResizeObserver !== "function") return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(element);
+      for (const child of element.children) observer.observe(child);
+      return () => observer.disconnect();
+    }, [message, rich, lines]);
+    return h(
+      "div",
+      { ref: box, className: "text-body-sm po-msgText", style: { "--lines": lines }, "data-cut": cut ? "" : undefined, "data-plain": rich ? undefined : "" },
+      rich
+        ? h(Body, { preview: true, row: message, session, scope: session?.scope, participantProfiles: session?.profiles?.snapshot?.(), media: session?.media, onOpenLink: () => false })
+        : messageText(message.content),
     );
   }
 
@@ -2650,12 +2689,18 @@ function crewAskedSince(messages, agent, crew) {
   return asked;
 }
 
-// A message's text for the panel: mentions as "@…", at most a few lines.
+// "Picture", "2 pictures", "Video", "3 files".
+const attachmentLine = (list) => {
+  const kind = list.every((one) => one.kind === list[0].kind) ? list[0].kind : "file";
+  const name = { image: "picture", video: "video", audio: "recording" }[kind] ?? "file";
+  return list.length > 1 ? `${list.length} ${name}s` : name[0].toUpperCase() + name.slice(1);
+};
+
+// A message as plain text, where Buzz's own message body can't draw it.
 const messageText = (content) =>
   str(content)
     .replace(/nostr:(npub|nprofile)1[0-9a-z]+/g, "@…")
-    .trim()
-    .slice(0, 400);
+    .trim();
 
 // The thread a message sits in: its root "e" tag, else its first one.
 const threadRootOf = (event) => {
@@ -4764,6 +4809,7 @@ const PX_ICONS = {"chevron-right": [".#...", ".##..", "..##.", "...##", "..##.",
 
 // Tabler icons (MIT), outline paths.
 const ICONS = {
+  photo: ["M15 8h.01", "M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z", "M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5", "M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"],
   building: ["M3 21l18 0", "M9 8l1 0", "M9 12l1 0", "M9 16l1 0", "M14 8l1 0", "M14 12l1 0", "M14 16l1 0", "M5 21v-16a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v16"],
   "info-circle": ["M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M12 9h.01", "M11 12h1v4h1"],
   "help-circle": ["M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M12 16v.01", "M12 13a2 2 0 0 0 .914 -3.782a1.98 1.98 0 0 0 -2.414 .483"],
@@ -5001,7 +5047,13 @@ const CSS = `
 .po-msg[data-asks] { background: var(--surface-categorical-amber); }
 .po-msgHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .po-msgWho { font-weight: 500; }
-.po-msgText { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; white-space: pre-wrap; overflow-wrap: anywhere; }
+.po-msgText { position: relative; max-height: calc(var(--lines) * 1.5em); overflow: hidden; line-height: 1.5; overflow-wrap: anywhere; }
+.po-msgText[data-plain] { white-space: pre-wrap; }
+.po-msgText[data-cut] { mask-image: linear-gradient(#000 calc(100% - 3em), transparent); }
+/* Closer blocks than in the chat, so more of the message fits. */
+.po-msgText :is(p, ul, ol, blockquote, pre, table, h1, h2, h3, h4, h5, h6) { margin-block: var(--space-2); }
+.po-msgText li > :is(p, ul, ol) { margin-block: var(--space-half); }
+.po-msgFiles { display: flex; align-items: center; gap: var(--space-1); }
 .po-msgAct { display: flex; }
 
 /* Turn tabs, and the desk drawn for the picked one */

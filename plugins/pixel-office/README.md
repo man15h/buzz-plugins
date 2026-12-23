@@ -42,6 +42,8 @@ tabs on the left bar shows it there. The page has two views:
     message. Its panel opens on that thread and shows four of its messages:
     the one that asks you on top, marked, with **Open thread** in it, then the
     latest others, newest first.
+    They are formatted as in the chat, and a long one fades out at the end.
+    A picture or file shows as one line, such as *2 pictures*.
     The page checks the thread of the agent's latest turn and those of its
     turns in the last 24 hours: up to four threads an agent and 24 in all.
     With several waiting, the panel says how many, each has a yellow tab, and
