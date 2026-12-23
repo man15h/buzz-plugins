@@ -472,7 +472,7 @@ export function apply(ctx) {
   // asking: pubkey -> { at, thread }, the newest such message.
   function useAsking(session, people, viewer) {
     const wanted = askThreads(people, Date.now()).join(",");
-    // "pubkey|channelId|root" -> when the message there was sent.
+    // "pubkey|channelId|root" -> the message there: its id and time.
     const [asks, setAsks] = React.useState(() => new Map());
     // The same check with another agent as the one asked, in the thread of the
     // agent's latest turn only.
@@ -533,7 +533,7 @@ export function apply(ctx) {
           const ready = snapshot.status === "ready";
           const since = askedSince(messages, pubkey, viewer);
           // Shown as soon as it is seen; dropped only by a ready snapshot.
-          if ((since || ready) && now.asks.get(entry) !== since) {
+          if ((since || ready) && now.asks.get(entry)?.id !== since?.id) {
             const next = new Map(now.asks);
             if (since) next.set(entry, since);
             else next.delete(entry);
@@ -561,9 +561,9 @@ export function apply(ctx) {
     }, [session, viewer, wanted, latestKeys, crewKeys]);
     const asking = React.useMemo(() => {
       const newest = new Map();
-      for (const [entry, at] of asks) {
+      for (const [entry, { id, at }] of asks) {
         const [pubkey, channelId, root] = entry.split("|");
-        if (!(newest.get(pubkey)?.at >= at)) newest.set(pubkey, { at, thread: threadKey({ channelId, root }) });
+        if (!(newest.get(pubkey)?.at >= at)) newest.set(pubkey, { id, at, thread: threadKey({ channelId, root }) });
       }
       return newest;
     }, [asks]);
@@ -1680,7 +1680,7 @@ export function apply(ctx) {
             "div",
             { className: "po-tpanel", role: tabs.length > 1 && !ui?.Tabs ? "tabpanel" : undefined },
             h(PanelDesk, { tab: selected, shows: settings.monitor, entry, dark, look, pronoun, small, xmax }),
-            h(TurnCard, { tab: selected, session, book, channels, now, person, people, askedAt: selected === waitTab ? askedAt : undefined }),
+            h(TurnCard, { tab: selected, session, book, channels, now, person, people, askedId: selected === waitTab ? ask?.id : undefined }),
           )
         : h("p", { className: "text-body-sm text-subtle po-m0" }, "Not in a turn. Its steps show here while it works."),
     );
@@ -1812,7 +1812,7 @@ export function apply(ctx) {
     );
   }
 
-  function TurnCard({ tab, session, book, channels, now, person, people, askedAt }) {
+  function TurnCard({ tab, session, book, channels, now, person, people, askedId }) {
     const { turn, status } = tab;
     const line = useRootLine(session, turn.channelId, turn.root);
     const calls = [...(book?.trail(turn.agent, turn.id)?.calls ?? [])].reverse();
@@ -1844,8 +1844,8 @@ export function apply(ctx) {
           h("time", { className: "text-body po-callAt" }, shortTime(call.at)),
         );
       }),
-      askedAt !== undefined && turn.root
-        ? h(LastMessages, { turn, session, person, people, askedAt })
+      askedId && turn.root
+        ? h(LastMessages, { turn, session, person, people, askedId })
         : turn.endedAt && !calls.length && h("p", { className: "text-body-sm text-subtle po-m0" }, "Its steps are kept only while it runs."),
     );
   }
@@ -1853,7 +1853,7 @@ export function apply(ctx) {
   // The waiting thread's last messages, read live while the panel is open and
   // not kept. The agent's message that asks the viewer is marked, with Open
   // thread beside it.
-  function LastMessages({ turn, session, person, people, askedAt }) {
+  function LastMessages({ turn, session, person, people, askedId }) {
     const viewer = session?.viewer;
     const [messages, setMessages] = React.useState([]);
     React.useEffect(() => {
@@ -1867,7 +1867,7 @@ export function apply(ctx) {
       const read = () => {
         const snapshot = view.snapshot();
         const list = [snapshot.root, ...(snapshot.replies ?? [])].filter((message) => message && str(message.content).trim());
-        setMessages(list.sort((a, b) => stamp(a) - stamp(b)).slice(-LAST_MESSAGES));
+        setMessages(list.sort(byTime).slice(-LAST_MESSAGES));
       };
       const stop = view.subscribe(read);
       view.refresh?.()?.catch?.(() => {});
@@ -1885,7 +1885,7 @@ export function apply(ctx) {
       { className: "po-msgs" },
       h("p", { className: "text-caption text-subtle po-m0" }, "Last messages in the thread"),
       messages.map((message, index) => {
-        const asks = message.authorId === person.pubkey && stamp(message) === askedAt;
+        const asks = message.id === askedId;
         return h(
           "div",
           { key: message.id ?? index, className: "po-msg", "data-asks": asks ? "" : undefined },
@@ -2512,6 +2512,9 @@ function named(people, profiles) {
 
 const stamp = (message) => message.createdAtMs ?? (message.createdAt ?? 0) * 1000;
 
+// Oldest first; messages of one time by id, as the host orders them.
+const byTime = (a, b) => stamp(a) - stamp(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 // The turn that ended last.
 const lastEnded = (turns) => turns.reduce((last, turn) => (turn.endedAt && !(last?.endedAt >= turn.endedAt) ? turn : last), undefined);
 
@@ -2547,26 +2550,29 @@ const cleared = (message, viewer) =>
     (group) => CLEARS.has(str(group.content).replace(/[\u{1F3FB}-\u{1F3FF}\uFE0F]/gu, "")) && group.events?.some((event) => event.authorId === viewer),
   );
 
-// When the agent's last message in these mentions the viewer, who hasn't
-// written since or cleared it with a reaction, its time; else undefined.
+// The agent's last message in these that mentions the viewer, who hasn't
+// written since or cleared it with a reaction: its id and time; else
+// undefined. Only a later message ends the wait: many carry whole seconds,
+// so the order of two in one second says nothing.
 function askedSince(messages, agent, viewer) {
   let asked;
-  for (const message of messages.filter(Boolean).sort((a, b) => stamp(a) - stamp(b))) {
-    if (message.authorId === agent) asked = message.mentions?.includes(viewer) && !cleared(message, viewer) ? stamp(message) : undefined;
-    else if (message.authorId === viewer) asked = undefined;
+  for (const message of messages.filter(Boolean).sort(byTime)) {
+    const at = stamp(message);
+    if (message.authorId === agent && message.mentions?.includes(viewer) && !cleared(message, viewer)) asked = { id: message.id, at };
+    else if ((message.authorId === agent || message.authorId === viewer) && at > asked?.at) asked = undefined;
   }
   return asked;
 }
 
-// When the agent's last message in these mentions another agent of the
-// crew and that agent hasn't written since: who, and when; else undefined.
+// The same for the agent's last message that mentions another agent of the
+// crew who hasn't written since: who, and when; else undefined.
 function crewAskedSince(messages, agent, crew) {
   let asked;
-  for (const message of messages.filter(Boolean).sort((a, b) => stamp(a) - stamp(b))) {
-    if (message.authorId === agent) {
-      const who = (message.mentions ?? []).find((pubkey) => pubkey !== agent && crew.has(pubkey));
-      asked = who ? { who, at: stamp(message) } : undefined;
-    } else if (asked && message.authorId === asked.who) asked = undefined;
+  for (const message of messages.filter(Boolean).sort(byTime)) {
+    const at = stamp(message);
+    const who = message.authorId === agent ? (message.mentions ?? []).find((pubkey) => pubkey !== agent && crew.has(pubkey)) : undefined;
+    if (who) asked = { who, at };
+    else if ((message.authorId === agent || message.authorId === asked?.who) && at > asked?.at) asked = undefined;
   }
   return asked;
 }
