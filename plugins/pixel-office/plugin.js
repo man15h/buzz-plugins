@@ -1320,11 +1320,14 @@ export function apply(ctx) {
     );
   }
 
-  // The running step's end: a cursor, then a tick or a cross.
+  // The running step's end: a cursor, then a tick or a cross, or nothing for
+  // a step that is over without a word on how it went.
   const ended = (call) =>
-    call.status === "completed" || call.status === "failed"
-      ? h("span", { className: "po-end", "data-end": call.status, role: "img", "aria-label": call.status === "failed" ? "failed" : "done" }, call.status === "failed" ? "×" : "✓")
-      : h("span", { className: "po-cursor" });
+    call.status === "over"
+      ? null
+      : call.status === "completed" || call.status === "failed"
+        ? h("span", { className: "po-end", "data-end": call.status, role: "img", "aria-label": call.status === "failed" ? "failed" : "done" }, call.status === "failed" ? "×" : "✓")
+        : h("span", { className: "po-cursor" });
 
   // The monitor: the turn's last few tool calls, newest at the bottom.
   function Screen({ calls, shows, scale, small, split }) {
@@ -2826,6 +2829,9 @@ function createLedger(viewer) {
   const states = new Map();
   // Ids of the feed's records already folded; only those it still holds.
   const seen = new Set();
+  // Requests to agents this app runs itself, as last seen: key to "waiting"
+  // or "working".
+  const locals = new Map();
   const listeners = new Set();
   let version = 0;
   let dirty = false;
@@ -2916,11 +2922,84 @@ function createLedger(viewer) {
         touched = true;
       }
     }
+    touched = foldLocal(snapshot?.local ?? [], now) || touched;
     // Tool calls are only for turns the feed still runs; a turn that went
     // quiet or dropped out of the feed loses its trail.
     for (const id of trails.keys()) if (states.get(id) !== "working") trails.delete(id);
     if (touched) save();
     changed();
+  }
+
+  // The desktop app's own list of what it asked the agents it runs: one row
+  // per message, with the latest step only. A row is a turn from when it is
+  // worked on, so a queued message is none yet, nor is one handed to a turn
+  // that already works in its conversation. True when a saved field changed.
+  function foldLocal(rows, now) {
+    let touched = false;
+    const spot = (row) => `${row.agent}:${row.channelId}:${localRoot(row) ?? ""}`;
+    const busy = new Set(rows.filter((row) => row?.state === "working" && row.step).map(spot));
+    const held = new Set();
+    for (const row of rows) {
+      if (typeof row?.agent !== "string" || !str(row.messageId) || !Number.isFinite(row.startedAt)) continue;
+      const turnId = `local:${row.messageId}:${row.startedAt}`;
+      const id = turnKey(row.agent, turnId);
+      const was = locals.get(id);
+      held.add(id);
+      let turn = turns.get(id);
+      const live = row.state === "waiting" || row.state === "working";
+      if (live && !turn && (row.state === "waiting" || (!row.step && busy.has(spot(row))))) {
+        locals.set(id, "waiting");
+        continue;
+      }
+      if (!live && turn?.endedAt) continue;
+      // Its end is now if this ledger saw it live, else the last thing the
+      // app noted. With neither it never worked, and is no turn.
+      const end = live ? undefined : was === "working" || (was && row.state === "error") ? now : localEnd(row);
+      if (!live && !turn && end === undefined) continue;
+      const before = turn && saved(turn);
+      if (!turn) {
+        const start = was && live ? now : row.startedAt;
+        turn = { id: turnId, agent: row.agent, channelId: str(row.channelId) || null, start, last: start };
+        turns.set(id, turn);
+      }
+      const root = localRoot(row);
+      if (root) turn.root = root;
+      if (live) {
+        busy.add(spot(row));
+        turn.last = Math.max(turn.last ?? turn.start, now);
+        locals.set(id, "working");
+        states.set(id, "working");
+        if (row.step) foldStep(id, row.step, now);
+      } else {
+        locals.delete(id);
+        turn.endedAt = Math.max(turn.last ?? turn.start, end ?? 0);
+        turn.last = turn.endedAt;
+        turn.outcome = row.state === "error" ? "error" : row.state === "stopped" ? "stopped" : "ended";
+      }
+      touched = saved(turn) !== before || touched;
+    }
+    for (const id of locals.keys()) if (!held.has(id)) locals.delete(id);
+    return touched;
+  }
+
+  // The app's latest step into the turn's trail. A new step means the one
+  // before is over; the app doesn't say how it went.
+  function foldStep(id, step, at) {
+    let trail = trails.get(id);
+    if (!trail) {
+      trail = { calls: [], latest: undefined, callAt: undefined, asking: undefined };
+      trails.set(id, trail);
+    }
+    const tool = str(step.tool);
+    const key = JSON.stringify([tool, step.target, step.origin]);
+    if (!tool || trail.latest?.key === key) return;
+    if (trail.latest) trail.latest.status = "over";
+    const entry = { key, at, status: "", ...localStep(step) };
+    trail.latest = entry;
+    if (STEP_ONLY.has(entry.kind)) return;
+    trail.calls.push(entry);
+    if (trail.calls.length > CALL_LIMIT) trail.calls.shift();
+    trail.callAt = at;
   }
 
   // One observer event into its turn. True when a saved field other than
@@ -3070,6 +3149,52 @@ function mergeTurn(a, b) {
   return merged;
 }
 
+// The thread a local request works in; none for a flat chat or a wake with no
+// message of its own.
+const localRoot = (row) =>
+  row.sourceRootId === null || (row.syntheticMessage && !row.thread) ? undefined : eventId(row.physicalThreadRootId ?? row.threadRootId);
+// When a settled local request ended, as far as the app noted it.
+function localEnd(row) {
+  const handoff = row.evidence?.lifecycle;
+  const times = [row.lastAction?.occurredAt, handoff?.phase === "handoff" ? handoff.observedAt : undefined].filter(Number.isFinite);
+  return times.length ? Math.max(...times) : undefined;
+}
+
+// The runtimes' tool names, in lower case, to an ACP kind.
+const LOCAL_KINDS = {
+  bash: "execute",
+  shell: "execute",
+  read: "read",
+  imageview: "read",
+  write: "edit",
+  edit: "edit",
+  multiedit: "edit",
+  notebookedit: "edit",
+  grep: "search",
+  glob: "search",
+  listfiles: "search",
+  websearch: "search",
+  webfetch: "fetch",
+  thinking: "think",
+  "writing reply": "reply",
+};
+// A local step ({ tool, target, origin }) as a trail entry. The target is a
+// file's name, a query, or a command's note or text: the app doesn't say which.
+function localStep({ tool, target, origin }) {
+  const on = str(target);
+  const buzz = origin === "buzz";
+  const name = tool.toLowerCase();
+  const kind = buzz ? "" : Object.hasOwn(LOCAL_KINDS, name) ? LOCAL_KINDS[name] : "";
+  const title = kind ? on : [buzz ? `Buzz ${tool.replace(/_/g, " ")}` : tool, on].filter(Boolean).join(" · ");
+  return {
+    kind,
+    title: title.slice(0, 160),
+    note: "",
+    command: kind === "execute" ? shortCommand(on) : "",
+    helper: !buzz && (name === "task" || name === "agent"),
+  };
+}
+
 const turnKey = (agent, turnId) => `${agent}:${turnId}`;
 // A turn's fields that warrant a save on their own.
 const saved = (turn) =>
@@ -3111,9 +3236,12 @@ function recordEvents(record) {
 const isSubagent = (input) =>
   !!input && (typeof input.subagent_type === "string" || (typeof input.description === "string" && typeof input.prompt === "string"));
 
+// "over" is a step that ended without saying how.
+const isOver = (call) => call.status === "completed" || call.status === "failed" || call.status === "over";
+
 // Running subagents, from a live turn's trail.
 const helperCount = (trail) =>
-  trail?.calls.filter((call) => call.helper && call.status !== "completed" && call.status !== "failed").length ?? 0;
+  trail?.calls.filter((call) => call.helper && !isOver(call)).length ?? 0;
 
 function terminalOutcome(kind, outcome) {
   if (kind === "turn_error" || kind === "agent_panic") return "error";
@@ -3366,7 +3494,7 @@ function monitorText(call, shows) {
 
 // Hands on the keys while a tool call is open; at rest between calls.
 const typingStep = (step) =>
-  Boolean(step && !STEP_ONLY.has(step.kind) && step.status !== "completed" && step.status !== "failed");
+  Boolean(step && !STEP_ONLY.has(step.kind) && !isOver(step));
 
 // Thread colours, given in order of the thread's first turn in the window.
 // Hues sit well apart in both modes, and none is red or pink, so nothing
