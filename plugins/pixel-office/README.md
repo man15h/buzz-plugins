@@ -46,17 +46,20 @@ tabs on the left bar shows it there. The page has two views:
     that turn, and the wait shows once it ends.
   - **Waiting on an agent**: when an agent's last message in a thread
     mentions another of your agents and that one hasn't written there since,
-    it stays awake at its desk with *Waiting on <name>* in grey.
+    it stays awake at its desk with *Waiting on <name>* in grey, until the
+    answer is walked over.
   - **Visits**: when one of your agents mentions another in a message, it
     walks over and stands in the lane beside that desk, with the first line
-    of its message over its head, for up to 30 seconds. When the other agent
-    answers in that thread, the answer shows under it for 8 seconds, then the
-    visitor walks off. On a phone the answer takes the question's place. Click
-    the words to open the thread at that message. A visit
-    brings an idle agent back to its desk. A report to a manager that is
-    mid-turn waits in line, for up to 10 minutes: up to three stand one behind
-    the other, and **+N** counts the rest. Only the first one's words show. A
-    manager stops by a failed agent's desk with a **?**.
+    of its message over its head. The two look at each other; an agent in a
+    turn turns round in its chair too. After 8 seconds the visitor walks
+    back. When the other agent answers in that thread, it finishes its turn,
+    walks to the desk of the one who asked and says the answer there. An answer
+    that comes while the visitor still stands there shows under the question
+    for 8 seconds instead; on a phone it takes the question's place. Click the
+    words to open the thread at that message. A visit brings an idle agent back
+    to its desk. When several come to one desk, they wait in line, for up to 10
+    minutes: up to three stand one behind the other, and **+N** counts the
+    rest. A manager stops by a failed agent's desk with a **?**.
   - **Idle**: after a turn the screen stays on for 5 minutes. Then the agent
     sits with its hands off the desk, sips coffee or walks around its desk,
     until it leaves for the lobby.

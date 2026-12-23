@@ -31,10 +31,12 @@ const CALL_LIMIT = 50;
 const WALK_MS = 1000;
 const WALK_MAX_MS = 6000;
 const WALK_SPEED = 0.2;
-// A visit stays at each desk for VISIT_MS, or until that agent answers in the
-// thread and the answer has shown for ANSWER_MS; a line at a busy manager's
-// desk waits up to QUEUE_MS.
-const ANSWER_MS = 8_000;
+// A visitor says its message at each desk for SAY_MS, then walks back; an
+// answer that comes meanwhile shows for SAY_MS too. A later answer is walked
+// over to the one who asked. A message older than VISIT_MS starts no visit,
+// and a visit where the two don't meet ends after it. A line at a desk, or an
+// answer whose agent is still in a turn, waits up to QUEUE_MS.
+const SAY_MS = 8_000;
 const VISIT_MS = 30_000;
 const QUEUE_MS = 10 * 60 * 1000;
 // Threads read to see who waits on the viewer: each agent's newest
@@ -571,12 +573,15 @@ export function apply(ctx) {
   }
 
   // Visits: a message from one of the viewer's agents that mentions another
-  // sends the sender to each mentioned desk in turn. It moves on once that
-  // agent's answer in the thread has shown, or after VISIT_MS. pubkey -> visit.
+  // sends the sender to each mentioned desk in turn. An answer in the thread
+  // after it left sends the one who answers to its desk; that visit's `reply`
+  // has who asked and when. pubkey -> visit.
   function useVisits(session, people) {
     const mine = React.useRef(new Set());
     mine.current = new Set(people.map((person) => person.pubkey));
     const store = React.useRef(new Map());
+    // Questions without an answer yet: { who, to, thread, at }.
+    const asked = React.useRef([]);
     const [, setVersion] = React.useState(0);
     const commit = React.useCallback((next) => {
       store.current = next;
@@ -596,27 +601,34 @@ export function apply(ctx) {
             const channelId = event.tags?.find((tag) => tag[0] === "h")?.[1];
             next ??= new Map(store.current);
             const root = threadRootOf(event);
+            const thread = `${channelId}|${root ?? event.id}`;
+            const isHere = (visit) => `${visit.channelId}|${visit.root ?? visit.id}` === thread;
             // The agent being visited answered: its first line shows, then the
-            // visitor moves on; at once when there is no text. A later message
+            // visitor walks back; at once when there is no text. A later message
             // doesn't hold it longer. `since` stays, as it orders the line.
-            const answered = new Set();
-            for (const [who, visit] of next)
-              if (visit.targets[visit.index] === event.pubkey && visit.channelId === channelId && root === (visit.root ?? visit.id)) {
-                answered.add(who);
+            const heard = new Set();
+            for (const [who, visit] of next) {
+              if (visit.reply || !isHere(visit)) continue;
+              if (visit.targets[visit.index] === event.pubkey) {
+                heard.add(who);
                 if (visit.answer) continue;
                 const answer = messageLine(event.content);
-                next.set(who, answer ? { ...visit, answer, answeredAt: now } : { ...visit, index: visit.index + 1, since: now });
-              }
-            // An answer is no visit back to the one who stands at its desk.
-            const targets = [
-              ...new Set(
-                (event.tags ?? [])
-                  .filter((tag) => tag[0] === "p" && tag[1] !== event.pubkey && !answered.has(tag[1]) && mine.current.has(tag[1]))
-                  .map((tag) => tag[1]),
-              ),
-            ].slice(0, 4);
+                next.set(who, answer ? { ...visit, answer, answeredAt: now } : nextDesk(visit, now));
+              } else if (visit.targets.indexOf(event.pubkey) > visit.index) next.set(who, { ...visit, targets: visit.targets.filter((to) => to !== event.pubkey) });
+            }
+            // Whoever asked and isn't at this desk any more gets the answer at its own.
+            const mineToAnswer = (one) => one.to === event.pubkey && one.thread === thread;
+            const reply = new Map(asked.current.filter((one) => mineToAnswer(one) && !heard.has(one.who)).map((one) => [one.who, one.at]));
+            const mentions = (event.tags ?? [])
+              .filter((tag) => tag[0] === "p" && tag[1] !== event.pubkey && !heard.has(tag[1]) && !reply.has(tag[1]) && mine.current.has(tag[1]))
+              .map((tag) => tag[1]);
+            const targets = [...new Set([...reply.keys(), ...mentions])].slice(0, 4);
+            asked.current = [
+              ...asked.current.filter((one) => !mineToAnswer(one) && now - one.at < ASK_MS && !(one.who === event.pubkey && one.thread === thread && mentions.includes(one.to))),
+              ...targets.filter((to) => !reply.has(to)).map((to) => ({ who: event.pubkey, to, thread, at })),
+            ];
             if (targets.length)
-              next.set(event.pubkey, { id: event.id, who: event.pubkey, targets, index: 0, since: now, sent: at, channelId, root, line: messageLine(event.content) });
+              next.set(event.pubkey, { id: event.id, who: event.pubkey, targets, index: 0, since: now, reply: reply.size ? reply : undefined, channelId, root, line: messageLine(event.content) });
           }
           if (next) commit(next);
         });
@@ -648,27 +660,28 @@ export function apply(ctx) {
       [people, book, book?.version(), visits, asking, crewWait, settings, channels, now, today, picks],
     );
 
-    // Visits move on after VISIT_MS (a line waits up to QUEUE_MS); a visit
-    // past its last desk ends.
-    // A visitor that leaves the line for the desk starts its visit then.
-    const wasQueued = React.useRef(new Set());
+    // Visits move on after SAY_MS, counted from when both are at the desk; one
+    // past its last desk ends. `at`: beside the desk, out of the line; `met`:
+    // both there.
     React.useEffect(() => {
       let changed = false;
       const next = new Map();
       for (const [who, visit] of visits) {
-        const over = visit.answer ? now - visit.answeredAt > ANSWER_MS : now - visit.since > (plan.queued.has(who) ? QUEUE_MS : VISIT_MS);
-        let current = visit;
-        if (!visit.answer && wasQueued.current.has(who) && !plan.queued.has(who)) {
-          current = { ...visit, since: now };
-          changed = true;
-        } else if (over) {
-          current = { ...visit, answer: undefined, index: visit.index + 1, since: now };
-          changed = true;
-        }
+        const to = visit.targets[visit.index];
+        const waits = plan.queued.has(who) || plan.held.has(who);
+        const at = waits ? undefined : (visit.at ?? now);
+        const together = visit.at && !waits && !walking(who) && !walking(to) && plan.entries.get(to)?.loc.kind === "desk";
+        const met = visit.met ?? (together ? now : undefined);
+        const over = waits
+          ? now - (visit.answeredAt ?? visit.since) > (visit.answer ? SAY_MS : QUEUE_MS)
+          : met
+            ? now - Math.max(met, visit.answeredAt ?? 0) > SAY_MS
+            : now - at > VISIT_MS;
+        const current = over ? nextDesk(visit, now) : at !== visit.at || met !== visit.met ? { ...visit, at, met } : visit;
+        if (current !== visit) changed = true;
         if (current.index < current.targets.length && plan.byKey.has(who)) next.set(who, current);
         else changed = true;
       }
-      wasQueued.current = new Set(plan.queued);
       if (changed) setVisits(next);
     }, [now]);
 
@@ -1082,7 +1095,8 @@ export function apply(ctx) {
     const look = React.useMemo(() => looks(visit.who), [visit.who]);
     const pronoun = profiles.get(visit.who)?.pronoun;
     const check = visit.kind === "check";
-    const rows = check ? LEAN : BIG_FRONT;
+    // Eye to eye with the agent in the chair.
+    const rows = side === "left" ? (check ? LEAN_R : LOOK_R) : check ? LEAN_L : LOOK_L;
     return h(
       "span",
       { className: "po-visitor", style: { "--po-half": `${6 * scale}px` }, "data-side": side, "data-check": check ? "" : undefined, "data-away": walking(visit.who) ? "" : undefined, "data-fade": reduced ? "" : undefined },
@@ -1130,7 +1144,7 @@ export function apply(ctx) {
     );
   }
 
-  // Reports that find a manager mid-turn line up at its desk.
+  // Visitors that find another one at the desk line up.
   // Up to three stand one behind the other up the lane, the first in front; "+N" counts the rest.
   // The first one's words show, unless the line is `quiet`: left of the first
   // desk they would run off the room.
@@ -2626,11 +2640,18 @@ function leadOf(turns) {
 // so a row of idle desks doesn't move in step.
 const idlePose = (pubkey, ms) => IDLE_POSES[(Math.floor(ms / POSE_MS) + (looks(pubkey).seed % IDLE_POSES.length)) % IDLE_POSES.length];
 
+// A visit on its way to the next desk.
+const nextDesk = (visit, now) => ({ ...visit, answer: undefined, answeredAt: undefined, at: undefined, met: undefined, index: visit.index + 1, since: now });
+
 function floorPlan({ people, book, visits, asking, crewWait, settings, channels, now, today, picks }) {
   const managers = new Set(settings.managers);
   const leaveMs = settings.leave ? settings.leave * 60_000 : Infinity;
   const entries = new Map();
   const byKey = new Map(people.map((person) => [person.pubkey, person]));
+  // Agents whose answer is written but not yet at their desk: still waiting.
+  const answerDue = new Map();
+  for (const visit of visits.values())
+    for (const to of visit.targets.slice(visit.index + (visit.met ? 1 : 0))) if (visit.reply?.has(to)) answerDue.set(to, { who: visit.who, at: visit.reply.get(to) });
   for (const person of people) {
     const turns = person.live.map((turn) => {
       const trail = book?.trail(turn.agent, turn.id);
@@ -2643,8 +2664,8 @@ function floorPlan({ people, book, visits, asking, crewWait, settings, channels,
     const waiting = live ? turns.every((one) => one.status === "waiting") : asking.has(person.pubkey);
     const ended = person.latest?.endedAt;
     const fresh = !live && ended && person.latest.outcome === "ended" && now - ended < DONE_MS;
-    // Asked a crewmate and has no answer yet: awake at the desk, any time.
-    const onCrew = !live && !waiting ? crewWait?.get(person.pubkey) : undefined;
+    // Asked a crewmate and has no answer at its desk yet: awake there, any time.
+    const onCrew = !live && !waiting ? (crewWait?.get(person.pubkey) ?? answerDue.get(person.pubkey)) : undefined;
     const state = live ? main.status : waiting ? "waiting" : onCrew ? "crew" : person.mark ?? (fresh ? "done" : !live && ended && now - ended < Math.min(SCREEN_MS, leaveMs) ? "on" : "empty");
     const crewName = onCrew && byKey.get(onCrew.who)?.name;
     const idling = !live && !waiting && !onCrew && !!ended && now - ended < leaveMs;
@@ -2672,31 +2693,35 @@ function floorPlan({ people, book, visits, asking, crewWait, settings, channels,
       loc: live || waiting || onCrew || idling ? { kind: "desk" } : { kind: "lobby" },
     });
   }
-  // Visits, oldest first: one beside each desk, the rest in line. A report
-  // to a manager in a turn lines up; a manager visiting a failed agent
-  // checks in.
+  // Visits, oldest first: one beside each desk, the rest in line. A manager
+  // visiting a failed agent checks in. An answer is held until its agent's
+  // turn ends and the one who asked is back from its own visit.
   const visitorsAt = new Map();
   const queued = new Set();
-  for (const visit of [...visits.values()].sort((a, b) => a.since - b.since)) {
+  const held = new Set();
+  for (const visit of [...visits.values()].sort((a, b) => !a.at - !b.at || a.since - b.since)) {
     const to = visit.targets[visit.index];
     const visitor = entries.get(visit.who);
     const host = entries.get(to);
     if (!visitor || !host || to === visit.who) continue;
-    const kind = managers.has(visit.who) && !host.live && host.person.mark === "failed" ? "check" : managers.has(to) && !managers.has(visit.who) ? "report" : "brief";
+    const away = visits.get(to);
+    if (visit.reply && !visit.at && (visitor.live || (away && !away.reply))) {
+      held.add(visit.who);
+      continue;
+    }
+    const kind = !visit.reply && managers.has(visit.who) && !host.live && host.person.mark === "failed" ? "check" : managers.has(to) && !managers.has(visit.who) ? "report" : "brief";
     const list = visitorsAt.get(to) ?? [];
-    // The mention itself wakes the manager, so only a turn begun before the
-    // message counts as busy, whichever target the manager is.
-    const began = visit.sent ?? visit.since;
-    const busy = kind === "report" && host.person.live.some((turn) => turn.start < began);
-    const inLine = busy || list.some((one) => !one.queued);
-    list.push({ ...visit, to, kind, queued: inLine, busy });
+    const inLine = list.some((one) => !one.queued);
+    list.push({ ...visit, to, kind, queued: inLine });
     visitorsAt.set(to, list);
     if (inLine) queued.add(visit.who);
     visitor.loc = { kind: inLine ? "queue" : "visit", to };
     // The first visitor wakes an idle host: one at its desk turns
-    // to it, one in the lobby walks back to its desk. A host in a turn keeps
-    // working.
-    if (!inLine && !host.live && !host.waiting) {
+    // to it, one in the lobby walks back to its desk. A host in a turn turns
+    // round once the visitor is there, and goes on typing after. One that
+    // waits for this answer waits on until the visitor is there.
+    if (!inLine && host.live && !host.waiting && visit.met) host.pose = "wake";
+    if (!inLine && !host.live && !host.waiting && (visit.met || !answerDue.has(to))) {
       host.pose = "wake";
       host.loc = { kind: "desk" };
       host.caption = `${visitor.person.name} is at the desk`;
@@ -2706,7 +2731,7 @@ function floorPlan({ people, book, visits, asking, crewWait, settings, channels,
       kind === "check" ? `Checking in on ${host.person.name}` : inLine ? `In line at ${host.person.name}'s desk` : `At ${host.person.name}'s desk`;
     visitor.mark = undefined;
   }
-  return { entries, byKey, visitorsAt, queued };
+  return { entries, byKey, visitorsAt, queued, held };
 }
 
 // The tabs in an agent's panel: its live turns and the ones that ended
@@ -3654,9 +3679,12 @@ const BIG_SIT = [
   "..BB....BB..",
 ];
 const BIG_SIT_BLINK = BIG_SIT.map((row) => row.replaceAll("K", "S"));
-// Woken at the desk: seated, turned round, looking left or right.
-const WAKE_L = BIG_SIT.map((row, index) => (index === 5 ? ".SKSSSSKSSS." : row));
-const WAKE_R = BIG_SIT.map((row, index) => (index === 5 ? ".SSSKSSSSKS." : row));
+// Woken at the desk, turned to a visitor at the left or right, and the visitor
+// turned to them. The head comes from HAIR_TURNED.
+const WAKE_L = [...BIG_SIT];
+const WAKE_R = [...BIG_SIT];
+const LOOK_L = [...BIG_FRONT];
+const LOOK_R = [...BIG_FRONT];
 const BIG_SIT_MUG = [...TOP, "STTTTTTTTTMM", "STTTTTTTTTMM", ...BIG_SIT.slice(14)];
 const BIG_SIT_MUG_BLINK = BIG_SIT_MUG.map((row) => row.replaceAll("K", "S"));
 // Leaning on a desk with one arm, checking in on its agent.
@@ -3668,6 +3696,8 @@ const LEAN = [
   ".TTTTTTTTTT...",
   ...LEGS.map((row) => `${row}..`),
 ];
+const LEAN_L = [...LEAN];
+const LEAN_R = [...LEAN];
 const BIG_HEAD = TOP.slice(0, 9);
 // A helper (subagent): a small copy of its agent, beside the desk.
 const MINI = [
@@ -3705,7 +3735,10 @@ const SPRITE_NAMES = new Map([
   [WAKE_R, "wakeR"],
   [BIG_SIT_MUG, "sitMug"],
   [BIG_SIT_MUG_BLINK, "sitMugBlink"],
-  [LEAN, "lean"],
+  [LOOK_L, "lookL"],
+  [LOOK_R, "lookR"],
+  [LEAN_L, "leanL"],
+  [LEAN_R, "leanR"],
   [BIG_HEAD, "head"],
   [MINI, "mini"],
 ]);
@@ -3812,6 +3845,23 @@ const EXTRA_FRONT = {
   hoodie: ["", "", "", "", "", "", "", "", "..tt....tt..", "..tttSSttt..", "....ttttt...", "....S..S...."],
 };
 
+// The six with the head turned to the left; to the right is the mirror.
+const HAIR_TURNED = {
+  short: ["............", "...HHHHHH...", "..HHhhHHHHH.", ".SSSSSHHHHH.", ".SSSSSSSHHH.", ".SKSSKSSSHS.", "SSSSSSSSSSS.", "..SSSSSSSS..", "....SSSS...."],
+  bob: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHH.", ".HSSSSHHHHHH", ".SSSSSSSHHHH", ".SKSSKSSHHHH", "SSSSSSSSHHHH", ".SSSSSSSHHH.", "....SSSS...."],
+  long: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHH.", ".HSSSSHHHHHH", ".SSSSSSSHHHH", ".SKSSKSSHHHH", "SSSSSSSSHHHH", "..SSSSSSHHHH", "....SSSSHHHH"],
+  bun: ["......HHHH..", "......MMMM..", "..HHhhHHHH..", ".HSSSSHHHHH.", ".SSSSSSSHHH.", ".SKSSKSSSHH.", "SSSSSSSSSSS.", "..SSSSSSSS..", "....SSSS...."],
+  ponytail: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHMH", ".HSSSSHHHHHH", ".SSSSSSSHHHH", ".SKSSKSSSHHH", "SSSSSSSSSSHH", "..SSSSSSSSHH", "....SSSS..H."],
+  curly: [".HHHHHHHHHH.", "HHhHHHhHHHHH", "HHHHHHHHHhHH", ".HSSSSHHHHHH", ".SSSSSSSHHhH", ".SKSSKSSHHHH", "SSSSSSSSHHHH", ".SSSSSSSHHH.", "....SSSS...."],
+};
+const EXTRA_TURNED = {
+  headset: ["...XXXXXX...", ".......XX...", "........X...", "........X...", "........XX..", "........Xx..", "........XX..", "........X...", "..XXXXXX...."],
+  cap: ["...CCCCCC...", "..CCCCCCCC..", ".CCCCCCCCCC.", "cccccccCCCC."],
+  hoodie: EXTRA_FRONT.hoodie,
+};
+const TURNED = new Map([[WAKE_L, "L"], [LOOK_L, "L"], [LEAN_L, "L"], [WAKE_R, "R"], [LOOK_R, "R"], [LEAN_R, "R"]]);
+const mirrored = (row) => [...row.padEnd(12, ".")].reverse().join("");
+
 const restyled = new Map();
 function restyle(rows, pronoun, look) {
   if (!look || !out0(rows)) return rows;
@@ -3820,15 +3870,18 @@ function restyle(rows, pronoun, look) {
   if (restyled.has(key)) return restyled.get(key);
   const out = [...rows];
   const pad = out[0].slice(12);
-  // The sprite's own eyes: shut in a blink, to a side when woken.
+  // The sprite's own eyes: open, or shut in a blink.
   const eyes = [...rows[5]].map((char, index) => (char === "K" ? index : -1));
-  HAIR_FRONT[style].forEach((row, index) => {
-    out[index] = (index === 5 ? [...row].map((char, x) => (eyes.includes(x) ? "K" : char === "K" ? "S" : char)).join("") : row) + pad;
+  const turned = TURNED.get(rows);
+  const facing = turned === "R" ? mirrored : (row) => row;
+  (turned ? HAIR_TURNED : HAIR_FRONT)[style].forEach((row, index) => {
+    out[index] = (turned ? facing(row) : index === 5 ? [...row].map((char, x) => (eyes.includes(x) ? "K" : char === "K" ? "S" : char)).join("") : row) + pad;
   });
+  // Long hair falls on both shoulders, or behind the one turned away.
   if (style === "long")
-    for (let row = 9; row < Math.min(9 + SHE_FRONT_SIDES, out.length); row++) out[row] = `HH${out[row].slice(2, 10)}${out[row].length > 12 ? out[row].slice(10) : "HH"}`;
-  (EXTRA_FRONT[look.extra] ?? []).forEach((top, index) => {
-    if (top && index < out.length) out[index] = over(out[index], top.padEnd(out[index].length, "."));
+    for (let row = 9; row < Math.min(9 + SHE_FRONT_SIDES, out.length); row++) out[row] = `${turned === "L" ? out[row].slice(0, 2) : "HH"}${out[row].slice(2, 10)}${out[row].length > 12 || turned === "R" ? out[row].slice(10) : "HH"}`;
+  ((turned ? EXTRA_TURNED : EXTRA_FRONT)[look.extra] ?? []).forEach((top, index) => {
+    if (top && index < out.length) out[index] = over(out[index], facing(top).padEnd(out[index].length, "."));
   });
   restyled.set(key, out);
   return out;
