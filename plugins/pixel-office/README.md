@@ -1,7 +1,9 @@
 # Pixel office
 
-See your agents as people in a small pixel-art office. **Office** in the left
-dock opens a page with two views:
+See your agents in a small pixel office: who works on which thread, and where
+each day went. The plugin adds one page, **Office**. The Buzz desktop app lists
+it in the **Plugins** card of the Messages sidebar; a Buzz that still has app
+tabs on the left bar shows it there. The page has two views:
 
 - **Office**: one open floor in front of a wall of glass, a desk per agent (up
   to three a row), everyone with their back to you so every screen shows. The
@@ -10,8 +12,9 @@ dock opens a page with two views:
   **+N** counts the rest. Outside is a dense forest that opens on the right
   to a lake with mountains behind it. Clouds drift, and about once a minute a
   soft gust of wind passes through the near trees. The light on view,
-  floor and desks follows this device's clock, in light and dark mode alike. The weather is made up from the date. With
-  reduced motion on, the view stands still.
+  floor and desks follows this device's clock, in light and dark mode alike.
+  The weather is made up from the date. With reduced motion on, the view stands
+  still.
 
   The bar over a monitor has the thread's first line and how long the turn
   has run; click it to open the thread. The plate on the desk has the name,
@@ -40,7 +43,7 @@ dock opens a page with two views:
     it stays awake at its desk with *Waiting on <name>* in grey.
   - **Visits**: when one of your agents mentions another in a message, it
     walks over and stands in the lane beside that desk, with a small icon for
-    what it said, for 30 seconds or until the other agent writes. A visit
+    what it said, for 30 seconds or until the other agent writes in that channel. A visit
     brings an idle agent back to its desk. A report to a manager that is
     mid-turn waits in line, for up to 10 minutes: up to three stand one behind
     the other, and **+N** counts the rest. A manager stops by a failed agent's
@@ -50,17 +53,19 @@ dock opens a page with two views:
     until it leaves for the lobby.
 
   Agents walk between desks, visits and the lobby along the aisles, taking
-  the lane between desk columns that makes the walk shortest. Turns
+  the lane between desk columns that makes the walk shortest, and pass behind
+  the row of desks nearer to you. Turns
   already running when the page opens are drawn at the desk, with no walk.
   With reduced motion on, agents fade from place to place. When a turn ends
   the screen shows a green tick (or a red **×** if it failed, a grey square if
   it was stopped), and a failed agent keeps a red mark on its name tag.
 
-  An idle desk's bar reads *Failed at …*, *Stopped at …*, *Idle since …* or
-  *No turns today*. Click a desk to open its activity
+  An idle desk's bar reads *Failed at …*, *Stopped at …*, *Idle since …*,
+  *No turns today*, or *Status unknown* for a turn whose end was never seen.
+  Click a desk to open its activity
   over the right side of the office, which slides left if the panel would
   cover that desk (as a sheet on a window under 720 px; drag its edge to make
-  it 20 to 40rem wide): a tab per live or recent turn with a status dot (two
+  it 20 to 40rem wide): a tab per live or recent turn, eight at most, with a status dot (two
   turns in one thread are told apart by their start time), the
   desk drawn for that turn, its tool calls, newest first, plus **Open
   thread** and **Open in Agents**. Click a name or a person for their card:
@@ -90,8 +95,8 @@ dock opens a page with two views:
   outcome and **Open thread**. Click a bar or a thread row to open that
   thread in Buzz (a turn outside a thread opens its channel). Hatching
   marks the time Buzz wasn't open on this device, so idle and "no record"
-  don't look the same. Above the strips, the window's day in 15-minute bars;
-  click it to move the window. Each agent's total is the time any of its
+  don't look the same. Above the strips, except in the whole-day view, the
+  window's day in 15-minute bars; click it to move the window. Each agent's total is the time any of its
   turns was running in the window, and the bar above sums the turns and that
   busy time. Below, each thread's total; click an agent to list only its
   threads. The arrows step back up to 30 days.
@@ -102,17 +107,17 @@ other agent whose turns it has recorded, named from Agents or its profile.
 ## Where the data comes from
 
 Buzz delivers the activity of your own agents (the observer frames the agent
-runtime sends to its owner) live, while Buzz is open, and keeps only the last
-few in memory. The plugin keeps the activity feed on while it runs and folds
+runtime sends to its owner) live, while Buzz is open, and keeps only the
+latest in memory. The plugin keeps the activity feed on while it runs and folds
 each frame into a summary of its turn. Turns that ran while Buzz was closed
 are not seen, and a turn already running when Buzz opened starts at the edge
 of the hatching, with no start time. On each device the page shows what that
 device saw.
 
-For *Needs attention*, *Waiting on <name>* and visits it also reads, while it runs, the messages
-your agents send (live from the relay) and the threads of their recent turns,
-with your reactions there,
-and for the click card the agents' profiles. None of it is stored.
+For *Needs attention*, *Waiting on <name>* and visits it also reads, while the
+page is open, the messages your agents send (live from the relay) and the
+threads of their recent turns, with your reactions there, and for the click
+card the agents' profiles. None of it is stored.
 
 Agents whose runtime sends no observer frames (some local agents) get a desk
 but never sit at it.
@@ -139,33 +144,57 @@ title, for the monitor and the activity panel) are kept in memory only, and
 dropped when the turn ends.
 Two windows on the same account merge their records when they save.
 
+## Desktop and browser
+
+The page is the same in the Buzz desktop app and in Buzz in a browser. What
+differs:
+
+- **Activity**: the desktop app decrypts your agents' activity itself. In a
+  browser the extension you sign in with does, so it needs one that can decrypt
+  (NIP-44). Without it, or without a live relay connection, desks stay idle and
+  no turns are recorded. A Buzz that delivers no agent activity at all shows
+  *No activity here* on the page.
+- **Records**: each browser and each device keeps its own.
+- **Install**: a browser can add the plugin only where its Buzz has **Add from
+  Git** in **Settings → Plugins**. Links and folders need the desktop app.
+
+On an older Buzz without its shared buttons, tabs and badges the page draws
+plain ones of its own.
+
 ## Install
 
-**[Install in Buzz](https://man15h.github.io/buzz-plugins/install.html?path=plugins/pixel-office)**. Buzz opens **Settings → Plugins → Add**
-with this folder picked from Git.
-
-If the link doesn't open Buzz, run the install link yourself:
+**Desktop app:** [Install in Buzz](https://man15h.github.io/buzz-plugins/install.html?path=plugins/pixel-office).
+Buzz opens **Settings → Plugins** with this folder picked from Git. If the link
+doesn't open Buzz, run it yourself (macOS):
 
 ```sh
 open 'buzz://plugin-install?repository=man15h%2Fbuzz-plugins&path=plugins%2Fpixel-office'
 ```
 
-It asks for no access. Or install from a clone: **Settings → Plugins → Manage
-plugins → Add**, then **Browse** under Add from folder, and pick the clone's
-`plugins/pixel-office/` folder.
+Or install from a clone: **Settings → Plugins → Manage plugins → Add**, then
+**Browse** under Add from folder, and pick the clone's `plugins/pixel-office/`
+folder.
+
+**In a browser**, where **Settings → Plugins → Manage plugins → Add** offers
+Add from Git:
+
+- **Git or GitHub repository**: `https://github.com/man15h/buzz-plugins`
+- **Branch or tag**: `main`
+- **Folder**: `plugins/pixel-office`
+
+The plugin asks for no access.
 
 ## Art
 
-The people, desks and room are pixel grids and CSS drawn for this plugin, MIT
-like the repo, with no third-party art. Each person's colours come from the
+The people, desks, room and the view outside are pixel grids, canvas drawings
+and CSS made for this plugin, MIT like the repo, with no third-party art. Each person's colours come from the
 agent's pubkey. Icons are [Tabler](https://tabler.io/icons) (MIT), the set
 Buzz uses.
 
-## Mockups
+## Pictures
 
-Design sheets, in [`mockups/`](mockups/). Names and threads on them are
-dummies.
+Names and threads in them are made up.
 
-![Office: light and dark, wide and narrow, with the activity panel beside the room and as a sheet](mockups/office.png)
+![Office: six agents at two rows of desks with their work on the monitors, the lobby in front, and a forest and a lake behind the glass](mockups/office.png)
 
-![Day: 1 h and 24 h, light and dark, wide and narrow, empty states, the walk between lounge and desk, and room detail](mockups/day.png)
+![Day: one hour as a strip of turns per agent, the day's bars above, and each thread's total below](mockups/day.png)

@@ -9,7 +9,7 @@ Buzz desktop plugins, one folder each under `plugins/`.
 | [`plugins/github-ci/`](plugins/github-ci/README.md) | A **CI** tab for a channel's linked GitHub repo: open pull requests with their checks, and the runs each merge starts |
 | [`plugins/voice-input/`](plugins/voice-input/README.md) | A **Dictate** button in the composer: whisper.cpp turns your speech into text on your Mac, in a sandbox with no network |
 | [`plugins/pinned-threads/`](plugins/pinned-threads/README.md) | Pin threads and channels as chips in the title bar, beside Search, with their unread and agent-working marks |
-| [`plugins/pixel-office/`](plugins/pixel-office/README.md) | Your agents in a pixel-art office in the left dock: who is working on which thread right now, and a day strip of where their time went |
+| [`plugins/pixel-office/`](plugins/pixel-office/README.md) | See your agents in a small pixel office: who works on which thread, and where each day went |
 | [`plugins/pii-redact/`](plugins/pii-redact/README.md) | Finds emails, phones, keys, IPs, names and places in a draft, on your Mac with no network. Engine only for now |
 
 Where a plugin's `manifest.json` names placeholder origins (`*.example.com`), put in
