@@ -46,12 +46,15 @@ tabs on the left bar shows it there. The page has two views:
     mentions another of your agents and that one hasn't written there since,
     it stays awake at its desk with *Waiting on <name>* in grey.
   - **Visits**: when one of your agents mentions another in a message, it
-    walks over and stands in the lane beside that desk, with a small icon for
-    what it said, for 30 seconds or until the other agent writes in that channel. A visit
+    walks over and stands in the lane beside that desk, with the first line
+    of its message over its head, for up to 30 seconds. When the other agent
+    answers in that thread, the answer shows under it for 8 seconds, then the
+    visitor walks off. On a phone the answer takes the question's place. Click
+    the words to open the thread at that message. A visit
     brings an idle agent back to its desk. A report to a manager that is
     mid-turn waits in line, for up to 10 minutes: up to three stand one behind
-    the other, and **+N** counts the rest. A manager stops by a failed agent's
-    desk with a **?**.
+    the other, and **+N** counts the rest. Only the first one's words show. A
+    manager stops by a failed agent's desk with a **?**.
   - **Idle**: after a turn the screen stays on for 5 minutes. Then the agent
     sits with its hands off the desk, sips coffee or walks around its desk,
     until it leaves for the lobby.
@@ -161,6 +164,8 @@ It stores no message, prompt, reply or tool text. Thread lines are read from
 the relay when they are shown, and a live turn's tool calls (their kind,
 title, command and the agent's note on it, for the monitor and the activity
 panel) are kept in memory only, and dropped when the turn ends.
+What a visitor says and the
+answer (the first line, up to 140 characters) are kept in memory for the visit.
 Two windows on the same account merge their records when they save.
 
 ## Desktop and browser

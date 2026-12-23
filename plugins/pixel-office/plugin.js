@@ -31,8 +31,10 @@ const CALL_LIMIT = 50;
 const WALK_MS = 1000;
 const WALK_MAX_MS = 6000;
 const WALK_SPEED = 0.2;
-// A visit stays at each desk until that agent writes, or VISIT_MS; a line
-// at a busy manager's desk waits up to QUEUE_MS.
+// A visit stays at each desk for VISIT_MS, or until that agent answers in the
+// thread and the answer has shown for ANSWER_MS; a line at a busy manager's
+// desk waits up to QUEUE_MS.
+const ANSWER_MS = 8_000;
 const VISIT_MS = 30_000;
 const QUEUE_MS = 10 * 60 * 1000;
 // Threads read to see who waits on the viewer: each agent's newest
@@ -265,9 +267,11 @@ export function apply(ctx) {
       kind: "conversation",
       scope: { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) },
       channelId: turn.channelId,
-      ...(turn.root ? { messageId: turn.root, threadRootId: turn.root } : {}),
+      ...(turn.root ? { messageId: turn.messageId ?? turn.root, threadRootId: turn.root } : {}),
     });
   }
+  // The thread at the message a visitor came with, which may have begun it.
+  const openVisit = (visit) => openThread({ channelId: visit.channelId, root: visit.root ?? visit.id, messageId: visit.id });
 
   // ---- The page --------------------------------------------------------------
 
@@ -567,8 +571,8 @@ export function apply(ctx) {
   }
 
   // Visits: a message from one of the viewer's agents that mentions another
-  // sends the sender to each mentioned desk in turn. It moves on when that
-  // agent writes in the channel, or after VISIT_MS. pubkey -> visit.
+  // sends the sender to each mentioned desk in turn. It moves on once that
+  // agent's answer in the thread has shown, or after VISIT_MS. pubkey -> visit.
   function useVisits(session, people) {
     const mine = React.useRef(new Set());
     mine.current = new Set(people.map((person) => person.pubkey));
@@ -591,19 +595,28 @@ export function apply(ctx) {
             if (now - at > VISIT_MS) continue;
             const channelId = event.tags?.find((tag) => tag[0] === "h")?.[1];
             next ??= new Map(store.current);
-            // The agent being visited answered: the visitor moves on.
+            const root = threadRootOf(event);
+            // The agent being visited answered: its first line shows, then the
+            // visitor moves on; at once when there is no text. A later message
+            // doesn't hold it longer. `since` stays, as it orders the line.
+            const answered = new Set();
             for (const [who, visit] of next)
-              if (visit.targets[visit.index] === event.pubkey && visit.channelId === channelId)
-                next.set(who, { ...visit, index: visit.index + 1, since: now });
+              if (visit.targets[visit.index] === event.pubkey && visit.channelId === channelId && root === (visit.root ?? visit.id)) {
+                answered.add(who);
+                if (visit.answer) continue;
+                const answer = messageLine(event.content);
+                next.set(who, answer ? { ...visit, answer, answeredAt: now } : { ...visit, index: visit.index + 1, since: now });
+              }
+            // An answer is no visit back to the one who stands at its desk.
             const targets = [
               ...new Set(
                 (event.tags ?? [])
-                  .filter((tag) => tag[0] === "p" && tag[1] !== event.pubkey && mine.current.has(tag[1]))
+                  .filter((tag) => tag[0] === "p" && tag[1] !== event.pubkey && !answered.has(tag[1]) && mine.current.has(tag[1]))
                   .map((tag) => tag[1]),
               ),
             ].slice(0, 4);
             if (targets.length)
-              next.set(event.pubkey, { who: event.pubkey, targets, index: 0, since: now, sent: at, channelId, root: threadRootOf(event), line: messageLine(event.content) });
+              next.set(event.pubkey, { id: event.id, who: event.pubkey, targets, index: 0, since: now, sent: at, channelId, root, line: messageLine(event.content) });
           }
           if (next) commit(next);
         });
@@ -643,13 +656,13 @@ export function apply(ctx) {
       let changed = false;
       const next = new Map();
       for (const [who, visit] of visits) {
-        const limit = plan.queued.has(who) ? QUEUE_MS : VISIT_MS;
+        const over = visit.answer ? now - visit.answeredAt > ANSWER_MS : now - visit.since > (plan.queued.has(who) ? QUEUE_MS : VISIT_MS);
         let current = visit;
-        if (wasQueued.current.has(who) && !plan.queued.has(who)) {
+        if (!visit.answer && wasQueued.current.has(who) && !plan.queued.has(who)) {
           current = { ...visit, since: now };
           changed = true;
-        } else if (now - visit.since > limit) {
-          current = { ...visit, index: visit.index + 1, since: now };
+        } else if (over) {
+          current = { ...visit, answer: undefined, index: visit.index + 1, since: now };
           changed = true;
         }
         if (current.index < current.targets.length && plan.byKey.has(who)) next.set(who, current);
@@ -848,6 +861,8 @@ export function apply(ctx) {
                   row.map((person, column) =>
                     h(Desk, {
                       key: person.pubkey,
+                      // The gap between two monitors has room for what a visitor says.
+                      over: !small && shape.gap + 8 * scale >= 100,
                       ...shared,
                       entry: plan.entries.get(person.pubkey),
                       xmax,
@@ -932,6 +947,7 @@ export function apply(ctx) {
     const visitors = plan.visitorsAt.get(person.pubkey) ?? [];
     const beside = visitors.find((visit) => !visit.queued);
     const line_ = visitors.filter((visit) => visit.queued);
+    const lineSide = beside ? (visitSide === "left" ? "right" : "left") : visitSide;
     const manager = settings.managers.includes(person.pubkey);
     return h(
       "div",
@@ -1037,8 +1053,8 @@ export function apply(ctx) {
             { className: "po-xmore text-caption", "data-corner": extra ? undefined : "", style: extra ? { left: `${(seat + MONITOR_W * extra - 9) * scale}px`, top: `${5 * scale}px` } : undefined },
             `+${more}`,
           ),
-        beside && h(Visitor, { ...props, visit: beside, side: visitSide }),
-        line_.length > 0 && h(Queue, { ...props, visits: line_, host: person, side: beside ? (visitSide === "left" ? "right" : "left") : visitSide }),
+        beside && h(Visitor, { ...props, visit: beside, host: person, side: visitSide }),
+        line_.length > 0 && h(Queue, { ...props, visits: line_, host: person, side: lineSide, quiet: column === 0 && lineSide === "left" }),
       ),
     );
   }
@@ -1061,7 +1077,7 @@ export function apply(ctx) {
 
   // Someone at another agent's desk: briefing it, reporting, or checking
   // in on a failed turn ("?").
-  function Visitor({ visit, side, dark, reduced, scale, plan, profiles, walking, anchorRef, onCard }) {
+  function Visitor({ visit, host, over, side, dark, reduced, scale, plan, profiles, walking, anchorRef, onCard }) {
     const person = plan.byKey.get(visit.who);
     const look = React.useMemo(() => looks(visit.who), [visit.who]);
     const pronoun = profiles.get(visit.who)?.pronoun;
@@ -1070,18 +1086,20 @@ export function apply(ctx) {
     return h(
       "span",
       { className: "po-visitor", style: { "--po-half": `${6 * scale}px` }, "data-side": side, "data-check": check ? "" : undefined, "data-away": walking(visit.who) ? "" : undefined, "data-fade": reduced ? "" : undefined },
-      h(
-        "button",
-        {
-          type: "button",
-          className: "po-bubble po-say po-blink text-caption",
-          "data-check": check ? "" : undefined,
-          title: visit.root ? `Open the thread: ${visit.line || person?.name}` : "Open the channel",
-          "aria-label": visit.root ? `Open the thread: ${visit.line || person?.name}` : "Open the channel",
-          onClick: () => openThread({ channelId: visit.channelId, root: visit.root }),
-        },
-        check ? h("b", null, "?") : pic(visit.kind === "report" ? "git-pull-request" : "message-forward", 12),
-      ),
+      check
+        ? h(
+            "button",
+            {
+              type: "button",
+              className: "po-bubble po-say po-blink text-caption",
+              "data-check": "",
+              title: `Open the thread: ${visit.line || person?.name}`,
+              "aria-label": `Open the thread: ${visit.line || person?.name}`,
+              onClick: () => openVisit(visit),
+            },
+            h("b", null, "?"),
+          )
+        : h(Talk, { visit, host, person, over }),
       h(
         "button",
         { type: "button", className: "po-person", ref: anchorRef(visit.who), "data-anchor": "figure", onClick: (event) => onCard(visit.who, event.currentTarget) },
@@ -1091,14 +1109,38 @@ export function apply(ctx) {
     );
   }
 
+  // What a visitor says at a desk, and the host's answer under it. It opens
+  // the thread at the visitor's message.
+  function Talk({ visit, host, person, over }) {
+    const label = `Open the thread. ${person?.name}: ${visit.line || "…"}${visit.answer ? ` ${host.name}: ${visit.answer}` : ""}`;
+    const own = (pubkey) => h("span", { className: "po-own", style: { background: looks(pubkey).shirt }, "aria-hidden": true });
+    return h(
+      "button",
+      {
+        type: "button",
+        className: "po-talk po-blink",
+        "data-over": over ? "" : undefined,
+        "data-answered": visit.answer ? "" : undefined,
+        title: label,
+        "aria-label": label,
+        onClick: () => openVisit(visit),
+      },
+      h("span", { className: "po-said" }, own(visit.who), h("span", { className: "po-words" }, pic(visit.kind === "report" ? "git-pull-request" : "message-forward", 11), visit.line || "…")),
+      visit.answer && h("span", { className: "po-said" }, own(host.pubkey), h("span", { className: "po-words" }, visit.answer)),
+    );
+  }
+
   // Reports that find a manager mid-turn line up at its desk.
   // Up to three stand one behind the other up the lane, the first in front; "+N" counts the rest.
-  function Queue({ visits, host, side, plan, ...rest }) {
+  // The first one's words show, unless the line is `quiet`: left of the first
+  // desk they would run off the room.
+  function Queue({ visits, host, side, plan, quiet, ...rest }) {
     const shown = visits.slice(0, 3);
     return h(
       "span",
       { className: "po-visitor po-inline", "data-side": side, title: `In line at ${host.name}'s desk: ${visits.map((one) => plan.byKey.get(one.who)?.name).join(", ")}` },
       shown.map((visit, index) => h(QueueSpot, { ...rest, key: visit.who, visit, index, person: plan.byKey.get(visit.who), more: index === 0 ? Math.max(0, visits.length - 3) : 0 })).reverse(),
+      !quiet && !rest.walking(shown[0].who) && h(Talk, { visit: shown[0], host, person: plan.byKey.get(shown[0].who) }),
     );
   }
 
@@ -5173,6 +5215,32 @@ const CSS = `
 .po-room[data-small] .po-visitor .po-tag { max-width: calc(20px * var(--s)); font-size: 10px; }
 .po-room .po-visitor .po-tag > .po-picon { display: none; }
 .po-room .po-visitor .po-tag b { flex: none; color: #ffc857; }
+/* What a visitor says: over its head, between the two monitors; where that gap is
+   too slim, or a line stands there, on the right half of the desk to its left. */
+.po-room .po-talk { position: absolute; z-index: 3; display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; background: none; color: var(--po-tagInk); font: inherit; font-size: 10.5px; font-weight: 500; line-height: 13px; letter-spacing: -.1px; text-align: left; cursor: pointer; right: calc(100% + 2px); bottom: calc(24px * var(--s) - 32px); width: calc((var(--sw) / 2 - 7) * 1px * var(--s)); }
+.po-room .po-talk[data-over] { bottom: calc(24px * var(--s) + 5px); width: calc(var(--po-gap) + 7.5px * var(--s)); }
+.po-visitor[data-side="right"] > .po-talk[data-over] { right: auto; left: calc(-4.75px * var(--s)); }
+.po-visitor[data-side="left"] > .po-talk[data-over] { left: auto; right: calc(-4.75px * var(--s)); }
+.po-said { position: relative; display: flex; box-sizing: border-box; background: var(--po-tagBg); box-shadow: 0 2px 0 rgba(12, 10, 14, .45); }
+.po-said > .po-own { flex: none; width: 3px; }
+.po-words { min-width: 0; margin: 2px 4px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.po-words > .po-picon { display: inline-block; margin-right: 3px; vertical-align: -2px; }
+.po-talk[data-answered] > .po-said:first-child > .po-words { -webkit-line-clamp: 1; }
+.po-talk:not([data-over])[data-answered] > .po-said:first-child { display: none; }
+/* Phone: one line under the host's head, from its name plate to the visitor. */
+.po-room[data-small] .po-talk { bottom: calc(9px * var(--s) + 1px); width: calc((var(--sw) + 8) * .66px * var(--s)); }
+.po-room[data-small] .po-words { -webkit-line-clamp: 1; margin: 1px 4px; }
+.po-room[data-small] .po-words > .po-picon { display: none; }
+/* Both sides stay clear of the name tag of whoever stands in the row behind. */
+.po-room .po-talk[data-answered] { gap: 2px; }
+.po-talk[data-answered] .po-words { margin-block: 1px; }
+/* Its tail: down to the speaker, or across to it. */
+.po-talk[data-over]:not([data-answered]) > .po-said::after { content: ""; position: absolute; top: 100%; left: calc(50% - 3px); width: 6px; height: 4px; background: var(--po-tagBg); }
+.po-visitor[data-side="right"] > .po-talk[data-over] > .po-said::after { left: calc(10.75px * var(--s) - 3px) !important; }
+.po-visitor[data-side="left"] > .po-talk[data-over] > .po-said::after { left: auto !important; right: calc(10.75px * var(--s) - 3px); }
+.po-talk:not([data-over]) > .po-said:last-child::after { content: ""; position: absolute; left: 100%; bottom: 8px; width: 3px; height: 6px; background: var(--po-tagBg); }
+.po-talk:hover .po-words { text-decoration: underline; text-underline-offset: 2px; }
+.po-visitor[data-away] > .po-talk { visibility: hidden; }
 .po-inline { width: calc(12px * var(--s)); height: calc(24px * var(--s)); }
 .po-room .po-inline > .po-qspot { position: absolute; left: 0; bottom: calc(var(--at) * 9px * var(--s)); }
 
