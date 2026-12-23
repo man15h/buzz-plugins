@@ -19,7 +19,8 @@ tabs on the left bar shows it there. The page has two views:
   The bar over a monitor has the thread's first line and how long the turn
   has run; click it to open the thread. The plate on the desk has the name,
   with a star for a manager. The monitor shows the running step, typed out
-  as it starts and ending in a tick or a cross. The turn's earlier steps are
+  as it starts and ending in a tick or a cross
+  where the agent's runtime reports how it went. The turn's earlier steps are
   dimmed above it, one line each, as many as fit. A command shows what it is
   for, in the agent's own words, or the command itself, as you choose in the
   settings. An agent that sends no such note always shows the command. Commands
@@ -126,15 +127,25 @@ page is open, the messages your agents send (live from the relay) and the
 threads of their recent turns, with your reactions there, and for the click
 card the agents' profiles. None of it is stored.
 
-Agents whose runtime sends no observer frames (some local agents) get a desk
-but never sit at it.
+Agents the Buzz desktop app runs itself (Claude, Codex and others set up in
+**Agents**) send no such frames. For those the plugin reads the app's own list
+of what they work on, so they sit at their desks too, on the computer that
+runs them only. The list has the current step and not the earlier ones, so
+their monitor fills up from when the plugin first sees the turn, very short
+steps can be missing, and a step ends without a tick or a cross. A command
+shows the note or the command, whichever the app passes on, whatever the
+setting says. An approval doesn't show as *Needs attention*, and a helper sits
+by the desk only while it is the current step.
+
+An agent whose runtime does neither gets a desk but never sits at it.
 
 ## What it stores
 
 In this device's local storage, under `buzz-pixel-office.v1:<your pubkey>`,
 for 30 days and at most 5,000 turns:
 
-- per turn: its id, the agent's pubkey, the channel id and thread root id,
+- per turn: its id (for an agent the desktop app runs, made from the id of the
+  message it answers), the agent's pubkey, the channel id and thread root id,
   start, last event and end times, and how it ended (completed, failed,
   stopped);
 - the spans of time Buzz was open on this device. While open, the plugin
@@ -162,6 +173,8 @@ differs:
   (NIP-44). Without it, or without a live relay connection, desks stay idle and
   no turns are recorded. A Buzz that delivers no agent activity at all shows
   *No activity here* on the page.
+- **Agents the desktop app runs**: a browser doesn't see their work, so there
+  they stay idle.
 - **Records**: each browser and each device keeps its own.
 - **Install**: a browser can add the plugin only where its Buzz has **Add from
   Git** in **Settings → Plugins**. Links and folders need the desktop app.
