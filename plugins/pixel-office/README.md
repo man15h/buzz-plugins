@@ -15,7 +15,8 @@ dock opens a page with two views:
   The bar over a monitor has the thread's first line and how long the turn
   has run; click it to open the thread. The plate on the desk has the name,
   with a star for a manager. The monitor shows the running command, typed out
-  as it starts and ending in a tick or a cross, with older steps dimmed above.
+  as it starts and ending in a tick or a cross. The turn's earlier steps are
+  dimmed above it, as many as fit.
 
   - **Several turns**: a second turn splits the main monitor. A third gets a
     small monitor beside it where the window has room, and **+N** counts the

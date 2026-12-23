@@ -75,6 +75,8 @@ const DONE_MS = 2000;
 const MUG_MS = 10 * 60 * 1000;
 // After a turn the screen stays on this long; then the idle poses take turns.
 const SCREEN_MS = 5 * 60 * 1000;
+// The most steps a whole monitor has room for.
+const SCREEN_LINES = 6;
 const POSE_MS = 2 * 60 * 1000;
 const IDLE_POSES = ["hands", "coffee", "pace"];
 // Page widths: under SMALL_PX the room is compact; under SHEET_PX the
@@ -1327,22 +1329,22 @@ export function apply(ctx) {
       : h("span", { className: "po-cursor" });
 
   function Screen({ calls, small, split }) {
-    const shown = calls.filter((call) => !STEP_ONLY.has(call.kind)).slice(small ? -1 : split ? -2 : -3);
-    // A long command takes the older steps' lines: a pane holds two, the whole screen five.
-    const last = shown.at(-1);
-    const length = last ? monitorText(last, split ? 40 : small ? 52 : 84).length : 0;
-    if (split && length > 24) shown.splice(0, shown.length - 1);
-    else if (length > 56) shown.splice(0, shown.length - (length > 66 ? 1 : 2));
+    const whole = split ? 40 : small ? 52 : 84;
+    const shown = calls.filter((call) => !STEP_ONLY.has(call.kind)).slice(split ? (small ? -1 : -2) : -SCREEN_LINES);
+    // A long command takes the older step's line in a pane. The whole screen is filled from the
+    // bottom up, newest first, and its styles hide the steps that don't fit.
+    if (split && shown.length && monitorText(shown.at(-1), whole).length > 24) shown.splice(0, shown.length - 1);
+    if (!split) shown.reverse();
     return h(
       "span",
       { className: "po-screen", "data-small": small ? "" : undefined, "data-split": split ? "" : undefined },
       shown.map((call, index) => {
-        const current = index === shown.length - 1;
+        const current = index === (split ? shown.length - 1 : 0);
         return h(
           "span",
           { key: call.call || `${call.at}:${index}`, className: "po-sline", "data-cur": current ? (call.status || "running") : undefined },
           !small && pic(STEP_ICONS[call.kind] ?? "dots", 10),
-          h("span", { className: "po-ell" }, monitorText(call, current ? (split ? 40 : small ? 52 : 84) : 0), current && ended(call)),
+          h("span", { className: "po-ell" }, monitorText(call, current || !split ? whole : 0), current && ended(call)),
         );
       }),
     );
@@ -4913,8 +4915,11 @@ button.po-name:hover { background: var(--interaction-row-hover, var(--surface-in
 .po-room[data-small] .po-desk { min-width: 0; }
 .po-screen[data-small] { gap: 3px; flex-direction: column; align-items: stretch; justify-content: flex-end; padding: 2px 4px; font-size: 9.5px; line-height: 1.25; }
 .po-screen[data-small] > .po-sline { flex: none; }
-.po-screen[data-small]:not([data-split]) .po-ell { white-space: normal; overflow-wrap: anywhere; }
+.po-screen[data-small]:not([data-split]) > .po-sline[data-cur] > .po-ell { white-space: normal; overflow-wrap: anywhere; }
 .po-screen[data-small][data-split] { justify-content: center; }
+/* The whole screen fills from the bottom; steps that don't fit wrap into a column past its edge. */
+.po-screen:not([data-split]) { flex-flow: column-reverse wrap; justify-content: flex-start; align-content: flex-start; gap: 0 10px; padding-block: 1px 2px; }
+.po-screen:not([data-split]) > .po-sline { width: 100%; }
 
 /* About this page, beside the gear. */
 .po-infoWrap { position: relative; display: inline-flex; }
