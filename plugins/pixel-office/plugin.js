@@ -4821,7 +4821,7 @@ const CSS = `
 .po-menu { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + 4px); max-height: 15rem; margin: 0; padding: 4px; overflow: auto; list-style: none; background: var(--surface-elevated); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
 .po-menu li { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: 0 var(--space-2); border-radius: 6px; cursor: pointer; }
 .po-menu li:hover { background: var(--interaction-row-hover, var(--surface-inset)); }
-.po-check { display: grid; place-items: center; flex: none; width: 16px; height: 16px; box-sizing: border-box; border: 1.5px solid var(--border-standard); border-radius: 4px; color: var(--text-primary); }
+.po-check { display: grid; place-items: center; flex: none; width: 16px; height: 16px; box-sizing: border-box; border: 1.5px solid var(--interaction-border, var(--border-prominent)); border-radius: 4px; color: var(--text-primary); }
 .po-menu li[aria-selected="true"] .po-check { border-color: var(--border-focus); }
 
 /* The activity panel: beside the room, or a sheet over the page */
