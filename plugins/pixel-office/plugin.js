@@ -4840,7 +4840,7 @@ const CSS = `
 .po-avatar { display: grid; place-items: center; flex: none; width: 32px; height: 32px; overflow: hidden; border-radius: 36%; background: var(--surface-inset); }
 .po-pwho { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .po-pstate[data-waiting] { color: var(--text-warning); }
-.po-pstate .po-icon { margin-inline-end: var(--space-1); vertical-align: -2px; }
+.po-pstate .po-icon { display: inline-block; margin-inline-end: var(--space-1); vertical-align: -2px; }
 .po-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .po-bl { display: inline-flex; align-items: center; gap: 6px; }
 .po-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--border-standard); border-radius: var(--radius-lg, 10px); }
@@ -4862,7 +4862,7 @@ const CSS = `
 /* The waiting thread's last messages */
 .po-msgs { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .po-msg { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-row, 8px); background: var(--surface-inset); }
-.po-msg[data-asks] { background: var(--surface-categorical-amber); border-inline-start: 3px solid var(--border-warning); }
+.po-msg[data-asks] { background: var(--surface-categorical-amber); }
 .po-msgHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .po-msgWho { font-weight: 500; }
 .po-msgMark { flex: none; margin-inline-start: auto; }
