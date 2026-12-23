@@ -92,7 +92,7 @@ tabs on the left bar shows it there. The page has two views:
   its name plate; briefings leave from it and reports walk to it), **Leave
   desk after** (5, 15, 30 or 60 minutes, or Never; 15 by default), how long
   an idle agent stays at its desk before it walks to the lobby, and **Monitor
-  shows**: what the step is for (the default) or the command.
+  shows**: what a command is for (the default) or the command itself.
 - **Day**: one strip per agent over 15 minutes, 1 hour, 6 hours or a whole
   day, with a bar per turn coloured by its thread. Overlapping turns get two
   lanes, a running turn is striped, and a failed or stopped turn has a mark at
@@ -106,8 +106,10 @@ tabs on the left bar shows it there. The page has two views:
   busy time. Below, each thread's total; click an agent to list only its
   threads. The arrows step back up to 30 days.
 
-It shows the agents you own in the community you have selected, plus any
-other agent whose turns it has recorded, named from Agents or its profile.
+It shows only agents you own: those Agents lists as yours in the community
+you have selected, plus any other whose turns it has recorded, since Buzz
+sends an agent's activity to its owner only. That one is named from its
+profile. An agent Agents lists under someone else gets no desk.
 
 ## Where the data comes from
 

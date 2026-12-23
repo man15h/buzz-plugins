@@ -1441,7 +1441,7 @@ export function apply(ctx) {
           "div",
           { className: "po-setl" },
           h("b", { className: "text-body-sm", id: "po-mgr-label" }, "Managers"),
-          h("span", { className: "text-caption text-subtle" }, "Each gets a Manager tag on its desk. Briefings leave from its desk, and reports walk to it."),
+          h("span", { className: "text-caption text-subtle" }, "Each gets a star on its name plate. Briefings leave from its desk, and reports walk to it."),
         ),
         h(
           "div",
@@ -1493,7 +1493,7 @@ export function apply(ctx) {
         ),
       ),
       select("leave", "Leave desk after", "An idle agent stays at its desk, then walks to the lobby this long after its last activity. Managers too.", LEAVE_CHOICES),
-      select("monitor", "Monitor shows", "What a line says for a command an agent runs. An agent that doesn't say what a step is for shows the command.", MONITOR_CHOICES),
+      select("monitor", "Monitor shows", "The line for a command an agent runs. A command with no description always shows as the command.", MONITOR_CHOICES),
     );
   }
 
@@ -2415,7 +2415,7 @@ const LEAVE_CHOICES = [
 ];
 // What a monitor line says for a command: the agent's note on it, or the command.
 const MONITOR_CHOICES = [
-  { value: "note", label: "What the step is for" },
+  { value: "note", label: "What it is for" },
   { value: "command", label: "The command" },
 ];
 const DEFAULTS = { leave: 15, monitor: "note" };
@@ -2741,24 +2741,27 @@ function route(from, to, geometry) {
 
 // ---- Who is in the office ------------------------------------------------------
 
-// One entry per agent: the viewer's agents from Agents, plus any agent the
-// ledger has turns for that Agents doesn't list (named by its key), sorted by
-// name. `live` is its turns with no end that the feed hasn't closed, newest
-// first; `mark` is how its latest ended turn went, if badly.
+// One entry per agent the viewer owns: those Agents lists as the viewer's,
+// plus any the ledger has turns for that Agents doesn't list (named by its
+// key), as the relay delivers an agent's activity to its owner only. An agent
+// Agents lists under another owner, or none, gets no desk. Sorted by name.
+// `live` is its turns with no end that the feed hasn't closed, newest first;
+// `mark` is how its latest ended turn went, if badly.
 function cast(roster, book, viewer) {
   const people = new Map();
-  // Agents lists an agent the viewer doesn't own too; its name still names it.
-  const listed = new Map();
+  const others = new Set();
   for (const agent of roster?.agents ?? []) {
     if (!agent?.pubkey) continue;
-    if (agent.name && !listed.has(agent.pubkey)) listed.set(agent.pubkey, agent.name);
-    if (agent.owner && viewer && agent.owner !== viewer) continue;
+    if (agent.owner !== viewer) {
+      others.add(agent.pubkey);
+      continue;
+    }
     if (!people.has(agent.pubkey)) people.set(agent.pubkey, { pubkey: agent.pubkey, name: agent.name || short(agent.pubkey), unnamed: !agent.name });
   }
   const turns = book ? book.turns() : [];
   for (const turn of turns)
-    if (!people.has(turn.agent))
-      people.set(turn.agent, { pubkey: turn.agent, name: listed.get(turn.agent) ?? short(turn.agent), unnamed: !listed.has(turn.agent) });
+    if (!people.has(turn.agent) && !others.has(turn.agent))
+      people.set(turn.agent, { pubkey: turn.agent, name: short(turn.agent), unnamed: true });
   const byAgent = new Map();
   for (const turn of turns) {
     const list = byAgent.get(turn.agent) ?? [];
@@ -3339,9 +3342,10 @@ function stepParts(step, turn) {
 }
 
 // A command on one line, without the `cd … &&` it starts with, and with paths
-// of three folders or more cut to their last part.
+// of three folders or more cut to their last part. Slashes with no letter (a
+// date, a division) and sed's s/a/b/g are not paths.
 const CD = /^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|"'])+\s*(?:&&|;|\n)\s*/;
-const LONG_PATH = /(^|[\s"'=(<>])(?:~|\.{1,2}|\$\w+)?\/?(?:[\w.@+-]+\/){3,}([\w.@+*-]+)\/?(?=$|[\s"');|&:,])/g;
+const LONG_PATH = /(^|[\s"'=(<>])(?![sy]\/)(?=[\w.@+*~$\/-]*[A-Za-z_])(?:~|\.{1,2}|\$\w+)?\/?(?:[\w.@+-]+\/){3,}([\w.@+*-]+)\/?(?=$|[\s"');|&:,])/g;
 function shortCommand(text) {
   let command = text.slice(0, 2000);
   while (CD.test(command)) command = command.replace(CD, "");
@@ -4543,7 +4547,6 @@ const CSS = `
 .po-bstep { display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--text-secondary); }
 .po-bstep b { flex: none; color: var(--text-primary); font-weight: 500; }
 .po-el { margin-left: auto; flex: none; padding-left: var(--space-1); font-variant-numeric: tabular-nums; color: var(--text-secondary); }
-.po-bubble[data-small] { flex-direction: row; align-items: center; gap: 3px; width: auto; padding: 2px 6px; }
 .po-stationWrap { position: relative; display: inline-block; line-height: 0; }
 .po-station { position: relative; z-index: var(--row, 0); display: block; padding: 0; border: 0; background: none; color: inherit; font: inherit; line-height: 0; cursor: pointer; }
 .po-station:focus-visible, .po-xscreen:focus-visible, .po-name:focus-visible, .po-person:focus-visible, .po-tab:focus-visible, .po-selectBtn:focus-visible, .po-menu li:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
@@ -4627,7 +4630,7 @@ const CSS = `
 
 /* A disabled ghost button stays clear, as an enabled one does (Day's arrows). */
 .po-page .buzz-button[data-icon-variant="ghost"][data-disabled] { background: transparent; }
-.po-settings { position: absolute; z-index: 6; top: 64px; right: 0; display: flex; flex-direction: column; gap: var(--space-4); width: 30rem; max-width: calc(100% - 16px); padding: var(--space-4); box-sizing: border-box; }
+.po-settings { position: absolute; z-index: 6; top: 64px; right: 0; display: flex; flex-direction: column; gap: var(--space-4); width: 30rem; max-width: calc(100% - 16px); padding: var(--space-4); box-sizing: border-box; overflow: visible; }
 .po-settings[data-small] { left: 12px; right: 12px; width: auto; max-width: none; }
 .po-setrow { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; align-items: start; gap: var(--space-3); }
 .po-settings[data-small] .po-setrow { grid-template-columns: minmax(0, 1fr); }
@@ -4838,7 +4841,6 @@ const CSS = `
 /* The tail: a stepped triangle, edge and fill as two masks. */
 .po-room .po-bubble::after, .po-room .po-bubble::before { content: ""; position: absolute; left: calc(50% - var(--po-shift, 0px)) !important; right: auto !important; bottom: calc(-3 * var(--pp)); width: calc(5 * var(--pp)); height: calc(3 * var(--pp)); border: 0 !important; transform: translateX(-50%) !important; -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='0' y='0' width='1' height='1'/><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='4' y='0' width='1' height='1'/><rect x='1' y='1' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/><rect x='3' y='1' width='1' height='1'/><rect x='2' y='2' width='1' height='1'/></svg>") 0 0 / 100% 100% no-repeat; mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='0' y='0' width='1' height='1'/><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='4' y='0' width='1' height='1'/><rect x='1' y='1' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/><rect x='3' y='1' width='1' height='1'/><rect x='2' y='2' width='1' height='1'/></svg>") 0 0 / 100% 100% no-repeat; background: var(--px-e); display: none !important; }
 .po-room .po-bubble::before { z-index: 1; -webkit-mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/></svg>"); mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/></svg>"); background: var(--px-fill); }
-.po-room .po-bubble[data-small]::after, .po-room .po-bubble[data-small]::before { width: calc(3 * var(--pp)); height: calc(2 * var(--pp)); bottom: calc(-2 * var(--pp)); }
 
 .po-room .po-picon { flex: none; }
 .po-room .po-desk[data-picked] .po-station { border-radius: 0; }
