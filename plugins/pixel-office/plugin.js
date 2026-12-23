@@ -4092,7 +4092,7 @@ function growTree(kind, high, seed, sun, tint) {
   });
   // Seven bends, from a little back to hard over: how far each row moves, the top most.
   const bends = Array.from({ length: 7 }, (_, k) => Int16Array.from({ length: h }, (_, y) => Math.round((k - 1) * Math.pow(clamp((h - 1 - y) / high), 1.7) * Math.max(0.6, high / 27))));
-  return { h, cx, high, phases: phases.map((px) => px.dots()), bends };
+  return { h, cx, phases: phases.map((px) => px.dots()), bends };
 }
 // How hard it blows at x, 0 to about 1: a front that arrives fast, eases off and springs back a little.
 function windAt(at, wide, ms, rain) {
@@ -4209,7 +4209,7 @@ function parkScene({ w, tall, over, rain, hour, near }) {
   [[11, 13, 440], [19, 19, 450], [33, 24, 460], [47, 30, 470]].forEach(([foot, gap, seed]) => strew(-4, w, gap * size + 3, seed, (x, k, r) => { const y = ground + foot * size + r * 7; if (y < tall - 8 && lake(x + 15 * size, y) < -0.6 && lake(x - 15 * size, y - 3) < -0.6 && lake(x, y - 9 * size) < -0.4) set(pick(brush, k, seed + 3), x, y); }));
   // Only these move in a gust: the near trees where the desks leave a gap, and the bushes at their feet.
   const trees = [], lean = (x) => clamp(((sx - x) / w) * 2.4, -1, 1);
-  const add = (kind, x, base, high, far, seed) => trees.push({ x: Math.round(x), base: Math.min(tall - 12, Math.round(base)), far, tree: growTree(kind, Math.round(high), seed, lean(x), leafy(far)) });
+  const add = (kind, x, base, high, far, seed) => trees.push({ x: Math.round(x), base: Math.min(tall - 12, Math.round(base)), tree: growTree(kind, Math.round(high), seed, lean(x), leafy(far)) });
   near.forEach((at, k) => { if (at < shoreX + w * 0.07) { add(["pine", "oak", "oak", "birch", "maple"][k % 5], at, ground + 33 * size + (k % 2) * 4, over * (0.94 + 0.08 * noise2(k, 36)), 0.03, 11 + k); add("bush", at + (k % 2 ? 24 : -22) * size, ground + 37 * size + (k % 2) * 4, 15 * size + 2, 0.03, 90 + k); } });
   [[0.13, "oak", 0.86], [0.225, "birch", 0.78], [0.43, "oak", 0.84], [0.52, "maple", 0.7]].forEach(([at, kind, high], k) => { if (near.every((x) => Math.abs(x - at * w) > 26 * size)) add(kind, at * w, ground + (19 + (k % 3) * 4) * size, over * high, 0.08, 40 + k); });
   // The top of the land in each column: the clouds pass behind it.
@@ -4246,7 +4246,7 @@ const mixed = (under, c, a) => {
   const b = 256 - a;
   return 0xff000000 | (((Math.imul(c & 0xff00ff, a) + Math.imul(under & 0xff00ff, b)) >>> 8) & 0xff00ff) | (((Math.imul(c & 0xff00, a) + Math.imul(under & 0xff00, b)) >>> 8) & 0xff00);
 };
-const INK = packed([21, 24, 42]), GLINT = packed([255, 200, 120]), DROP = packed([205, 222, 245]);
+const GLINT = packed([255, 200, 120]), DROP = packed([205, 222, 245]);
 // One frame of the park. It is mixed in memory and handed to the canvas once: thousands of small
 // canvas calls a frame cost several times as much.
 function drawPark(context, scene, ms) {
