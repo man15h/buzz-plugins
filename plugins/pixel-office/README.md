@@ -30,7 +30,9 @@ tabs on the left bar shows it there. The page has two views:
   - **Several turns**: a second turn splits the main monitor. A third gets a
     small monitor beside it where the window has room, and **+N** counts the
     rest. A phone-width window shows the split and **+N** only. Click a
-    monitor to show that turn.
+    monitor to show that turn: it gets a white frame, or **+N** turns white
+    for a turn it counts. While the panel is open each turn keeps its monitor,
+    and a new turn goes last.
   - **Helpers**: a subagent the turn started sits beside the desk as a small
     sprite while it runs.
   - **Needs attention**: when an agent asks you to approve a step, or its last
@@ -76,7 +78,7 @@ tabs on the left bar shows it there. The page has two views:
 
   An idle desk's bar reads *Failed at …*, *Stopped at …*, *Idle since …*,
   *No turns today*, or *Status unknown* for a turn whose end was never seen.
-  Click a desk to open its activity
+  Click a desk, which gets white corners and a white name, to open its activity
   over the right side of the office, which slides left if the panel would
   cover that desk (as a sheet on a window under 720 px; drag its edge to make
   it 20 to 40rem wide): a tab per live or recent turn, eight at most, with a status dot (two
