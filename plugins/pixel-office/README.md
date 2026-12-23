@@ -60,7 +60,8 @@ tabs on the left bar shows it there. The page has two views:
     words to open the thread at that message. A visit brings an idle agent back
     to its desk. When several come to one desk, they wait in line, for up to 10
     minutes: up to three stand one behind the other, and **+N** counts the
-    rest. A manager stops by a failed agent's desk with a **?**.
+    rest. Only the first one's words show. A manager stops by a failed agent's
+    desk with a **?**.
   - **Idle**: after a turn the screen stays on for 5 minutes. Then the agent
     sits with its hands off the desk, sips coffee or walks around its desk,
     until it leaves for the lobby.
