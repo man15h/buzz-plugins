@@ -413,7 +413,7 @@ export function apply(ctx) {
 
   // ---- Office settings, profiles, waiting and visits -------------------------
 
-  // Managers and "Leave desk after", kept per viewer in this browser.
+  // The office settings, kept per viewer in this browser.
   function useSettings(viewer) {
     const key = `${STORE_PREFIX}settings:${viewer ?? ""}`;
     const read = () => {
@@ -990,7 +990,7 @@ export function apply(ctx) {
               )
             : h("span", { key: pose ?? "away", className: "po-frames", "data-fade": reduced ? "" : undefined }, h(Art, { svg: art(pose), width, height })),
           look.prop === "mug" && !reduced && [1, 2].map((x) => h("span", { key: `steam${x}`, className: "po-steam", "aria-hidden": true, style: { left: `${(seat - 9 + x) * scale}px`, top: `${(DESK_TOP - 1) * scale}px` } })),
-          entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], scale, small, split: !!pane }),
+          entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], shows: settings.monitor, scale, small, split: !!pane }),
         ),
         pane &&
           h(
@@ -1005,7 +1005,7 @@ export function apply(ctx) {
             },
             pane.status === "waiting"
               ? h(Art, { svg: bellArt(), width: 8 * scale, height: Math.round(7.2 * scale) })
-              : h(Screen, { calls: pane.trail?.calls ?? [], scale, small, split: true }),
+              : h(Screen, { calls: pane.trail?.calls ?? [], shows: settings.monitor, scale, small, split: true }),
           ),
         shown.map((other, index) =>
           h(
@@ -1327,7 +1327,7 @@ export function apply(ctx) {
       : h("span", { className: "po-cursor" });
 
   // The monitor: the turn's last few tool calls, newest at the bottom.
-  function Screen({ calls, scale, small, split }) {
+  function Screen({ calls, shows, scale, small, split }) {
     // As many steps as the screen has whole lines, the newest at the bottom. A line never wraps.
     // The sizes are .po-screen's: its height less the padding, over the type's line height.
     const line = (2.5 * scale + 2) * 1.25;
@@ -1342,7 +1342,7 @@ export function apply(ctx) {
           "span",
           { key: call.call || `${call.at}:${index}`, className: "po-sline", "data-cur": current ? (call.status || "running") : undefined },
           !small && pic(STEP_ICONS[call.kind] ?? "dots", 10),
-          h("span", { className: "po-ell" }, monitorText(call)),
+          h("span", { className: "po-ell" }, monitorText(call, shows)),
           current && ended(call),
         );
       }),
@@ -1377,7 +1377,59 @@ export function apply(ctx) {
     const toggle = (pubkey) =>
       onChange({ managers: settings.managers.includes(pubkey) ? settings.managers.filter((one) => one !== pubkey) : [...settings.managers, pubkey] });
     const head = (pubkey) => h("span", { className: "po-av" }, h(Art, { svg: personArt(BIG_HEAD, dark, looks(pubkey)), width: 18, height: 14 }));
-    const leave = LEAVE_CHOICES.find((choice) => choice.min === settings.leave) ?? LEAVE_CHOICES[1];
+    // A row to pick one value of the setting `id`.
+    const select = (id, title, text, choices) => {
+      const chosen = choices.find((choice) => choice.value === settings[id]);
+      const pick = (choice) => (onChange({ [id]: choice.value }), setOpen(undefined));
+      return h(
+        "div",
+        { className: "po-setrow" },
+        h(
+          "div",
+          { className: "po-setl" },
+          h("b", { className: "text-body-sm", id: `po-${id}-label` }, title),
+          h("span", { className: "text-caption text-subtle" }, text),
+        ),
+        h(
+          "div",
+          { className: "po-select", "data-open": open === id ? "" : undefined },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "po-selectBtn",
+              role: "combobox",
+              "aria-expanded": open === id,
+              "aria-labelledby": `po-${id}-label`,
+              onClick: () => setOpen(open === id ? undefined : id),
+            },
+            h("span", { className: "text-body-sm" }, chosen.label),
+            h("span", { className: "po-caret" }, icon("chevron-down", 14)),
+          ),
+          open === id &&
+            h(
+              "ul",
+              { className: "po-menu", role: "listbox", "aria-labelledby": `po-${id}-label` },
+              choices.map((choice) =>
+                h(
+                  "li",
+                  {
+                    key: choice.label,
+                    role: "option",
+                    tabIndex: 0,
+                    className: "text-body-sm",
+                    "aria-selected": choice === chosen,
+                    onClick: () => pick(choice),
+                    onKeyDown: (event) => (event.key === "Enter" || event.key === " ") && (event.preventDefault(), pick(choice)),
+                  },
+                  h("i", { className: "po-check" }, choice === chosen && icon("check", 14)),
+                  `${choice.label}${choice.value === DEFAULTS[id] ? " (default)" : ""}`,
+                ),
+              ),
+            ),
+        ),
+      );
+    };
     return h(
       "div",
       { ref, className: "po-settings buzz-popover-popup", role: "dialog", "aria-label": "Office settings", "data-small": small ? "" : undefined },
@@ -1440,55 +1492,8 @@ export function apply(ctx) {
             ),
         ),
       ),
-      h(
-        "div",
-        { className: "po-setrow" },
-        h(
-          "div",
-          { className: "po-setl" },
-          h("b", { className: "text-body-sm", id: "po-leave-label" }, "Leave desk after"),
-          h("span", { className: "text-caption text-subtle" }, "An idle agent stays at its desk, then walks to the lobby this long after its last activity. Managers too."),
-        ),
-        h(
-          "div",
-          { className: "po-select", "data-open": open === "leave" ? "" : undefined },
-          h(
-            "button",
-            {
-              type: "button",
-              className: "po-selectBtn",
-              role: "combobox",
-              "aria-expanded": open === "leave",
-              "aria-labelledby": "po-leave-label",
-              onClick: () => setOpen(open === "leave" ? undefined : "leave"),
-            },
-            h("span", { className: "text-body-sm" }, leave.label),
-            h("span", { className: "po-caret" }, icon("chevron-down", 14)),
-          ),
-          open === "leave" &&
-            h(
-              "ul",
-              { className: "po-menu", role: "listbox", "aria-labelledby": "po-leave-label" },
-              LEAVE_CHOICES.map((choice) =>
-                h(
-                  "li",
-                  {
-                    key: choice.label,
-                    role: "option",
-                    tabIndex: 0,
-                    className: "text-body-sm",
-                    "aria-selected": choice === leave,
-                    onClick: () => (onChange({ leave: choice.min }), setOpen(undefined)),
-                    onKeyDown: (event) =>
-                      (event.key === "Enter" || event.key === " ") && (event.preventDefault(), onChange({ leave: choice.min }), setOpen(undefined)),
-                  },
-                  h("i", { className: "po-check" }, choice === leave && icon("check", 14)),
-                  `${choice.label}${choice.min === LEAVE_DEFAULT ? " (default)" : ""}`,
-                ),
-              ),
-            ),
-        ),
-      ),
+      select("leave", "Leave desk after", "An idle agent stays at its desk, then walks to the lobby this long after its last activity. Managers too.", LEAVE_CHOICES),
+      select("monitor", "Monitor shows", "What a line says for a command an agent runs. An agent that doesn't say what a step is for shows the command.", MONITOR_CHOICES),
     );
   }
 
@@ -1629,7 +1634,7 @@ export function apply(ctx) {
         ? h(
             "div",
             { className: "po-tpanel", role: tabs.length > 1 && !ui?.Tabs ? "tabpanel" : undefined },
-            h(PanelDesk, { tab: selected, entry, dark, look, pronoun, small, xmax }),
+            h(PanelDesk, { tab: selected, shows: settings.monitor, entry, dark, look, pronoun, small, xmax }),
             h(TurnCard, { tab: selected, session, book, channels, now, person, people, askedAt: selected === waitTab ? askedAt : undefined }),
           )
         : h("p", { className: "text-body-sm text-subtle po-m0" }, "Not in a turn. Its steps show here while it works."),
@@ -1638,7 +1643,7 @@ export function apply(ctx) {
 
   // The panel's drawing of the desk on one turn: that turn on the main
   // monitor, its helpers, the desk as long as it is on the floor.
-  function PanelDesk({ tab, entry, dark, look, pronoun, small, xmax }) {
+  function PanelDesk({ tab, shows, entry, dark, look, pronoun, small, xmax }) {
     const scale = small ? 2 : 3;
     const extra = Math.min(xmax, entry?.rest.length ?? 0);
     const status = tab.status;
@@ -1653,7 +1658,7 @@ export function apply(ctx) {
         "span",
         { className: "po-station", style: { "--s": scale }, "aria-hidden": true },
         h(Art, { svg, width: deskWidth(extra) * scale, height: DESK_H * scale }),
-        status === "working" && h(Screen, { calls: tab.trail?.calls ?? [], scale, small }),
+        status === "working" && h(Screen, { calls: tab.trail?.calls ?? [], shows, scale, small }),
       ),
       helpers > 0 && h("span", { className: "text-caption text-subtle" }, plural(helpers, "helper")),
     );
@@ -1783,11 +1788,14 @@ export function apply(ctx) {
       calls.length > 0 && h("p", { className: "text-body po-session" }, "Newest first"),
       calls.map((call, index) => {
         const [glyph, verb, rest] = stepParts(call, turn);
+        const note = call.kind === "execute" && call.note;
         return h(
           "div",
           { key: call.call || `${call.at}:${index}`, className: "po-callRow", "data-status": call.status === "failed" ? "failed" : undefined },
           icon(glyph, 16),
-          h("span", { className: "po-callText" }, h("span", { className: "text-body po-callVerb" }, verb), rest && h("span", { className: "po-callRest" }, ` ${rest}`)),
+          note
+            ? h("span", { className: "po-callNote" }, h("span", { className: "text-body po-callVerb po-ell" }, note), rest && h("code", { className: "text-caption po-callRest po-ell" }, rest))
+            : h("span", { className: "po-callText" }, h("span", { className: "text-body po-callVerb" }, verb), rest && h("span", { className: "po-callRest" }, ` ${rest}`)),
           h("time", { className: "text-body po-callAt" }, shortTime(call.at)),
         );
       }),
@@ -2399,13 +2407,18 @@ export function apply(ctx) {
 // who waits on the viewer and the office settings. Pure: the view draws it.
 
 const LEAVE_CHOICES = [
-  { min: 5, label: "5 min" },
-  { min: 15, label: "15 min" },
-  { min: 30, label: "30 min" },
-  { min: 60, label: "60 min" },
-  { min: 0, label: "Never" },
+  { value: 5, label: "5 min" },
+  { value: 15, label: "15 min" },
+  { value: 30, label: "30 min" },
+  { value: 60, label: "60 min" },
+  { value: 0, label: "Never" },
 ];
-const LEAVE_DEFAULT = 15;
+// What a monitor line says for a command: the agent's note on it, or the command.
+const MONITOR_CHOICES = [
+  { value: "note", label: "What the step is for" },
+  { value: "command", label: "The command" },
+];
+const DEFAULTS = { leave: 15, monitor: "note" };
 const TAB_WORDS = { working: "Working", waiting: "Needs attention", failed: "Failed", stopped: "Stopped", done: "Done", unknown: "Status unknown" };
 const TURN_HEADS = {
   working: ["dots", "Working"],
@@ -2419,8 +2432,8 @@ const TURN_HEADS = {
 function cleanSettings(raw) {
   const value = object(raw) ?? {};
   const managers = Array.isArray(value.managers) ? [...new Set(value.managers.filter((one) => typeof one === "string" && /^[0-9a-f]{64}$/.test(one)))] : [];
-  const leave = LEAVE_CHOICES.some((choice) => choice.min === value.leave) ? value.leave : LEAVE_DEFAULT;
-  return { managers, leave };
+  const one = (id, choices) => (choices.some((choice) => choice.value === value[id]) ? value[id] : DEFAULTS[id]);
+  return { managers, leave: one("leave", LEAVE_CHOICES), monitor: one("monitor", MONITOR_CHOICES) };
 }
 
 // The card fields an agent writes to its own kind 0 profile: `role` (a
@@ -2783,8 +2796,8 @@ function restingLine(person, today) {
 // start, last, endedAt, outcome, partial }), the spans this device had Buzz
 // open, and (in memory only) each live turn's trail and feed state. A trail
 // is { calls, latest, callAt }: its last tool calls ({ call, at, kind, title,
-// status }), its latest step (a call, or thinking or writing), and when its
-// newest call began.
+// note, command, status }), its latest step (a call, or thinking or writing),
+// and when its newest call began.
 // Saved to localStorage, merged with what another window saved meanwhile.
 
 const ledgers = new Map();
@@ -2966,7 +2979,7 @@ function createLedger(viewer) {
         const call = str(update.toolCallId);
         let entry = call ? trail.calls.find((one) => one.call === call) : undefined;
         if (!entry) {
-          entry = { call, at, kind: "", title: "", status: "", helper: false };
+          entry = { call, at, kind: "", title: "", note: "", command: "", status: "", helper: false };
           trail.calls.push(entry);
           if (trail.calls.length > CALL_LIMIT) trail.calls.shift();
           trail.callAt = Math.max(trail.callAt ?? -Infinity, at);
@@ -2974,7 +2987,11 @@ function createLedger(viewer) {
         entry.kind = str(update.kind) || entry.kind;
         entry.title = (str(update.title) || entry.title).slice(0, 160);
         entry.status = str(update.status) || entry.status;
-        entry.helper ||= isSubagent(object(update.rawInput));
+        // The input may come with a later update than the call.
+        const input = object(update.rawInput);
+        entry.note = firstLine(str(input?.description)).slice(0, 160) || entry.note;
+        entry.command = shortCommand(str(input?.command)) || entry.command;
+        entry.helper ||= isSubagent(input);
         if (trail.asking && trail.asking.call === call && entry.status && entry.status !== "pending") trail.asking = undefined;
         trail.latest = entry;
       } else if (type === "agent_thought_chunk") {
@@ -3318,13 +3335,26 @@ function stepParts(step, turn) {
   if (STEP_ONLY.has(step.kind)) return [STEP_ICONS[step.kind], verb, ""];
   if (!verb) return ["dots", title || "Working", ""];
   const rest = title.toLowerCase().startsWith(`${verb.toLowerCase()} `) ? title.slice(verb.length + 1) : title;
-  return [STEP_ICONS[step.kind], verb, rest];
+  return [STEP_ICONS[step.kind], verb, step.kind === "execute" ? step.command || shortCommand(rest) : rest];
 }
 
-// The monitor's short line for a tool call: the verb and what it acts on.
-function monitorText(call) {
+// A command on one line, without the `cd … &&` it starts with, and with paths
+// of three folders or more cut to their last part.
+const CD = /^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|"'])+\s*(?:&&|;|\n)\s*/;
+const LONG_PATH = /(^|[\s"'=(<>])(?:~|\.{1,2}|\$\w+)?\/?(?:[\w.@+-]+\/){3,}([\w.@+*-]+)\/?(?=$|[\s"');|&:,])/g;
+function shortCommand(text) {
+  let command = text.slice(0, 2000);
+  while (CD.test(command)) command = command.replace(CD, "");
+  return (command.trim() || text).replace(LONG_PATH, "$1$2").replace(/\s+/g, " ").trim().slice(0, 160);
+}
+
+// The monitor's short line for a tool call: the verb and what it acts on; for
+// a command, what it is for or the command, as the settings say.
+function monitorText(call, shows) {
   const [, verb, rest] = stepParts(call);
+  if (call.kind === "execute" && shows === "note" && call.note) return call.note;
   if (!rest) return verb;
+  if (call.kind === "execute") return rest;
   if (call.kind === "read" || call.kind === "edit") return `${verb} ${rest.split(/[\\/]/).at(-1)}`;
   if (call.kind === "search") return `${verb} ${rest.split(" for ").at(-1)}`;
   return `${verb} ${rest}`;
@@ -4650,6 +4680,8 @@ const CSS = `
 .po-callRow { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--space-7, 28px); color: var(--text-secondary); }
 .po-callRow[data-status="failed"], .po-callRow[data-status="failed"] .po-callVerb { color: var(--text-danger); }
 .po-callText { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.po-callNote { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; padding: 2px 0; }
+.po-callNote > code { font-family: var(--font-mono, ui-monospace, monospace); }
 .po-callVerb { color: var(--text-primary); }
 .po-callRest { color: var(--text-subtle); }
 .po-callAt { flex: none; color: var(--text-subtle); font-variant-numeric: tabular-nums; }

@@ -18,9 +18,12 @@ tabs on the left bar shows it there. The page has two views:
 
   The bar over a monitor has the thread's first line and how long the turn
   has run; click it to open the thread. The plate on the desk has the name,
-  with a star for a manager. The monitor shows the running command, typed out
+  with a star for a manager. The monitor shows the running step, typed out
   as it starts and ending in a tick or a cross. The turn's earlier steps are
-  dimmed above it, one line each, as many as fit.
+  dimmed above it, one line each, as many as fit. A command shows what it is
+  for, in the agent's own words, or the command itself, as you choose in the
+  settings. An agent that sends no such note always shows the command. Commands
+  are shortened: no leading `cd … &&`, and long paths cut to the file name.
 
   - **Several turns**: a second turn splits the main monitor. A third gets a
     small monitor beside it where the window has room, and **+N** counts the
@@ -67,7 +70,8 @@ tabs on the left bar shows it there. The page has two views:
   cover that desk (as a sheet on a window under 720 px; drag its edge to make
   it 20 to 40rem wide): a tab per live or recent turn, eight at most, with a status dot (two
   turns in one thread are told apart by their start time), the
-  desk drawn for that turn, its tool calls, newest first, plus **Open
+  desk drawn for that turn, its tool calls, newest first, with a
+  command under the note on what it is for, plus **Open
   thread** and **Open in Agents**. Click a name or a person for their card:
   name, pronouns and role, from the agent's profile. The pronouns pick the
   sprite (she, he, they); with none set it is *they*, with *No role set*.
@@ -85,9 +89,10 @@ tabs on the left bar shows it there. The page has two views:
   them, win over the about text.
 
   The gear opens **Office settings**: **Managers** (each gets a star on
-  its name plate; briefings leave from it and reports walk to it) and **Leave
+  its name plate; briefings leave from it and reports walk to it), **Leave
   desk after** (5, 15, 30 or 60 minutes, or Never; 15 by default), how long
-  an idle agent stays at its desk before it walks to the lobby.
+  an idle agent stays at its desk before it walks to the lobby, and **Monitor
+  shows**: what the step is for (the default) or the command.
 - **Day**: one strip per agent over 15 minutes, 1 hour, 6 hours or a whole
   day, with a bar per turn coloured by its thread. Overlapping turns get two
   lanes, a running turn is striped, and a failed or stopped turn has a mark at
@@ -135,13 +140,14 @@ for 30 days and at most 5,000 turns:
   ends the span at the last beat.
 
 It also keeps, under `buzz-pixel-office.v1:settings:<your pubkey>`, the
-office settings (the managers' pubkeys and the leave time), and under
+office settings (the managers' pubkeys, the leave time and what the monitor
+shows), and under
 `buzz-pixel-office.v1:panel-width` the activity panel's width.
 
 It stores no message, prompt, reply or tool text. Thread lines are read from
-the relay when they are shown, and a live turn's tool calls (their kind and
-title, for the monitor and the activity panel) are kept in memory only, and
-dropped when the turn ends.
+the relay when they are shown, and a live turn's tool calls (their kind,
+title, command and the agent's note on it, for the monitor and the activity
+panel) are kept in memory only, and dropped when the turn ends.
 Two windows on the same account merge their records when they save.
 
 ## Desktop and browser
