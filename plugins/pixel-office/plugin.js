@@ -3944,17 +3944,18 @@ const EXTRA_FRONT = {
   hoodie: ["", "", "", "", "", "", "", "", "..tt....tt..", "..tttSSttt..", "....ttttt...", "....S..S...."],
 };
 
-// The six with the head turned to the left; to the right is the mirror.
+// The six with the head turned to the left; to the right is the mirror. The front
+// face moved over, with the hair behind it: no nose past the cheek, which reads as a snout.
 const HAIR_TURNED = {
-  short: ["............", "...HHHHHH...", "..HHhhHHHHH.", ".SSSSSHHHHH.", ".SSSSSSSHHH.", ".SKSSKSSSHS.", "SSSSSSSSSSS.", "..SSSSSSSS..", "....SSSS...."],
-  bob: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHH.", ".HSSSSHHHHHH", ".SSSSSSSHHHH", ".SKSSKSSHHHH", "SSSSSSSSHHHH", ".SSSSSSSHHH.", "....SSSS...."],
-  long: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHH.", ".HSSSSHHHHHH", ".SSSSSSSHHHH", ".SKSSKSSHHHH", "SSSSSSSSHHHH", "..SSSSSSHHHH", "....SSSSHHHH"],
-  bun: ["......HHHH..", "......MMMM..", "..HHhhHHHH..", ".HSSSSHHHHH.", ".SSSSSSSHHH.", ".SKSSKSSSHH.", "SSSSSSSSSSS.", "..SSSSSSSS..", "....SSSS...."],
-  ponytail: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHMH", ".HSSSSHHHHHH", ".SSSSSSSHHHH", ".SKSSKSSSHHH", "SSSSSSSSSSHH", "..SSSSSSSSHH", "....SSSS..H."],
-  curly: [".HHHHHHHHHH.", "HHhHHHhHHHHH", "HHHHHHHHHhHH", ".HSSSSHHHHHH", ".SSSSSSSHHhH", ".SKSSKSSHHHH", "SSSSSSSSHHHH", ".SSSSSSSHHH.", "....SSSS...."],
+  short: ["............", "...HHHHHH...", "..HHhhHHHHH.", ".SSSSSSHHHH.", ".SSSSSSSSHH.", ".SKSSKSSSHS.", ".SSSSSSSSSS.", "..SSSSSSSS..", "....SSSS...."],
+  bob: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHH.", "HHSSSSSHHHHH", "HSSSSSSSSHHH", "HSKSSKSSSHHH", "HSSSSSSSSHHH", ".SSSSSSSSHH.", "....SSSS...."],
+  long: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHH.", "HHSSSSSHHHHH", "HSSSSSSSSHHH", "HSKSSKSSSHHH", "HSSSSSSSSHHH", ".HSSSSSSHHHH", "....SSSSHHHH"],
+  bun: [".....HHHH...", ".....MMMM...", "..HHhhHHHH..", ".HSSSSSHHHH.", ".SSSSSSSSHH.", ".SKSSKSSSHH.", ".SSSSSSSSSS.", "..SSSSSSSS..", "....SSSS...."],
+  ponytail: ["...HHHHHH...", "..HHHHHHHH..", ".HHhhHHHHHMH", ".HSSSSSHHHHH", ".SSSSSSSSHHH", ".SKSSKSSSHHH", ".SSSSSSSSSHH", "..SSSSSSSSHH", "....SSSS..H."],
+  curly: [".HHHHHHHHHH.", "HHhHHHhHHHHH", "HHHHHHHHHhHH", "HHSSSSSHHHHH", "HSSSSSSSSHhH", "HSKSSKSSSHHH", "HSSSSSSSSHHH", ".SSSSSSSSHH.", "....SSSS...."],
 };
 const EXTRA_TURNED = {
-  headset: ["...XXXXXX...", ".......XX...", "........X...", "........X...", "........XX..", "........Xx..", "........XX..", "........X...", "..XXXXXX...."],
+  headset: ["...XXXXXX...", "........XX..", ".........X..", ".........X..", ".........XX.", ".........Xx.", ".........XX.", ".........X..", "......XXX..."],
   cap: ["...CCCCCC...", "..CCCCCCCC..", ".CCCCCCCCCC.", "cccccccCCCC."],
   hoodie: EXTRA_FRONT.hoodie,
 };
