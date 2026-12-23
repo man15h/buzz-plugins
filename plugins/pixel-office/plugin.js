@@ -1723,7 +1723,7 @@ export function apply(ctx) {
       h(
         "span",
         { className: "po-lineText" },
-        h("span", { className: "text-body-sm po-lineTitle po-ell" }, title || (turn.root ? "Thread" : "Outside a thread")),
+        h("span", { className: "text-body-sm po-lineTitle po-two" }, title || (turn.root ? "Thread" : "Outside a thread")),
         h("span", { className: "text-caption po-lineMeta po-ell" }, meta.filter(Boolean).join(" · ")),
       ),
       icon("chevron-right", 16),
@@ -1875,8 +1875,8 @@ export function apply(ctx) {
           { key: call.call || `${call.at}:${index}`, className: "po-callRow", "data-status": call.status === "failed" ? "failed" : undefined },
           icon(glyph, 16),
           note
-            ? h("span", { className: "po-callNote" }, h("span", { className: "text-body po-callVerb po-ell" }, note), rest && h("code", { className: "text-caption po-callRest po-ell" }, rest))
-            : h("span", { className: "po-callText" }, h("span", { className: "text-body po-callVerb" }, verb), rest && h("span", { className: "po-callRest" }, ` ${rest}`)),
+            ? h("span", { className: "po-callNote" }, h("span", { className: "text-body po-callVerb po-two" }, note), rest && h("code", { className: "text-caption po-callRest po-two" }, rest))
+            : h("span", { className: "po-callText po-two" }, h("span", { className: "text-body po-callVerb" }, verb), rest && h("span", { className: "po-callRest" }, ` ${rest}`)),
           h("time", { className: "text-body po-callAt" }, shortTime(call.at)),
         );
       }),
@@ -4797,6 +4797,8 @@ const CSS = `
 .po-tabs .buzz-tabs-tab { flex: none; padding-inline: var(--space-3); }
 .po-tabs .buzz-tabs-tab[data-selected] { background: var(--surface-control-selected); box-shadow: var(--shadow-xs); }
 .po-ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* Two lines at most, then cut. A command or a path breaks anywhere, as in a terminal. */
+.po-two { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; overflow-wrap: anywhere; }
 .po-icon { flex: none; }
 .po-art { display: block; image-rendering: pixelated; user-select: none; }
 .po-who:focus-visible, .po-turn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
@@ -4956,13 +4958,14 @@ const CSS = `
 .po-card > .po-line { width: auto; box-shadow: inset 0 0 0 1px var(--border-standard); margin-inline: calc(-1 * var(--space-2)); }
 .po-session { display: flex; align-items: center; gap: var(--space-3); margin: 0; color: var(--text-subtle); }
 .po-session::before, .po-session::after { content: ""; flex: 1; border-block-start: 1px solid var(--border-standard); }
-.po-callRow { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--space-7, 28px); color: var(--text-secondary); }
+.po-callRow { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; padding-block: 4px; color: var(--text-secondary); }
 .po-callRow[data-status="failed"], .po-callRow[data-status="failed"] .po-callVerb { color: var(--text-danger); }
-.po-callText { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.po-callNote { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; padding: 2px 0; }
+.po-callRow > .po-icon { flex: none; margin-top: 3px; }
+.po-callText { flex: 1 1 0; }
+.po-callNote { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .po-callNote > code { font-family: var(--font-mono, ui-monospace, monospace); }
 .po-callVerb { color: var(--text-primary); }
-.po-callRest { color: var(--text-subtle); }
+.po-callRest { color: var(--text-subtle); word-break: break-all; }
 .po-callAt { flex: none; color: var(--text-subtle); font-variant-numeric: tabular-nums; }
 
 /* The waiting thread's last messages */
