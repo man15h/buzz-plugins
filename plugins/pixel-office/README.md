@@ -7,10 +7,11 @@ dock opens a page with two views:
   to three a row), everyone with their back to you so every screen shows. The
   lobby is under the last row, or beside the desks when the rows need the
   height. There its furniture makes way for people first, and past that a
-  **+N** counts the rest. Outside is a park: clouds drift, and about once a
-  minute a soft gust of wind passes through the trees. The light on view,
+  **+N** counts the rest. Outside is a dense forest that opens on the right
+  to a lake with mountains behind it. Clouds drift, and about once a minute a
+  soft gust of wind passes through the near trees. The light on view,
   floor and desks follows this device's clock, in light and dark mode alike. The weather is made up from the date. With
-  reduced motion on, the park stands still.
+  reduced motion on, the view stands still.
 
   The bar over a monitor has the thread's first line and how long the turn
   has run; click it to open the thread. The plate on the desk has the name,
