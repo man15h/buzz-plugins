@@ -989,7 +989,7 @@ export function apply(ctx) {
               )
             : h("span", { key: pose ?? "away", className: "po-frames", "data-fade": reduced ? "" : undefined }, h(Art, { svg: art(pose), width, height })),
           look.prop === "mug" && !reduced && [1, 2].map((x) => h("span", { key: `steam${x}`, className: "po-steam", "aria-hidden": true, style: { left: `${(seat - 9 + x) * scale}px`, top: `${(DESK_TOP - 1) * scale}px` } })),
-          entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], small, split: !!pane }),
+          entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], scale, small, split: !!pane }),
         ),
         pane &&
           h(
@@ -1004,7 +1004,7 @@ export function apply(ctx) {
             },
             pane.status === "waiting"
               ? h(Art, { svg: bellArt(), width: 8 * scale, height: Math.round(7.2 * scale) })
-              : h(Screen, { calls: pane.trail?.calls ?? [], small, split: true }),
+              : h(Screen, { calls: pane.trail?.calls ?? [], scale, small, split: true }),
           ),
         shown.map((other, index) =>
           h(
@@ -1326,9 +1326,11 @@ export function apply(ctx) {
       ? h("span", { className: "po-end", "data-end": call.status, role: "img", "aria-label": call.status === "failed" ? "failed" : "done" }, call.status === "failed" ? "×" : "✓")
       : h("span", { className: "po-cursor" });
 
-  function Screen({ calls, small, split }) {
-    // As many steps as the screen has lines, the newest at the bottom. A line never wraps.
-    const lines = split ? (small ? 1 : 2) : small ? 3 : 5;
+  function Screen({ calls, scale, small, split }) {
+    // As many steps as the screen has whole lines, the newest at the bottom. A line never wraps.
+    // The sizes are .po-screen's: its height less the padding, over the type's line height.
+    const line = (2.5 * scale + 2) * 1.25;
+    const lines = small ? (split ? 1 : 3) : Math.floor(split ? (10 * scale - 3) / (line + 1) : (21 * scale - 3) / line);
     const shown = calls.filter((call) => !STEP_ONLY.has(call.kind)).slice(-lines);
     return h(
       "span",
@@ -1650,7 +1652,7 @@ export function apply(ctx) {
         "span",
         { className: "po-station", style: { "--s": scale }, "aria-hidden": true },
         h(Art, { svg, width: deskWidth(extra) * scale, height: DESK_H * scale }),
-        status === "working" && h(Screen, { calls: tab.trail?.calls ?? [], small }),
+        status === "working" && h(Screen, { calls: tab.trail?.calls ?? [], scale, small }),
       ),
       helpers > 0 && h("span", { className: "text-caption text-subtle" }, plural(helpers, "helper")),
     );
@@ -4061,7 +4063,7 @@ function growTree(kind, high, seed, sun, tint) {
   const bends = Array.from({ length: 7 }, (_, k) => Int16Array.from({ length: h }, (_, y) => Math.round((k - 1) * Math.pow(clamp((h - 1 - y) / high), 1.7) * Math.max(0.6, high / 27))));
   return { h, cx, high, phases: phases.map((px) => px.dots()), bends };
 }
-// How hard it blows at x, 0 to 1.2: a front that arrives fast, eases off and springs back a little.
+// How hard it blows at x, 0 to about 1: a front that arrives fast, eases off and springs back a little.
 function windAt(at, wide, ms, rain) {
   const x = at / 2, w = wide / 2, turn = (ms % GUST_EVERY_MS) / GUST_MS, front = turn * (w + 190) - 40, d = front - x;
   const gust = d < -16 ? 0 : d < 0 ? 1 + d / 16 : d < 70 ? Math.exp(-d / 60) * (0.95 + 0.1 * Math.cos(d / 6)) : 0.3 * Math.exp(-(d - 70) / 30) * Math.cos((d - 70) / 11);
