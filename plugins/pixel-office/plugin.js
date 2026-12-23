@@ -649,6 +649,8 @@ export function apply(ctx) {
     // The page's height.
     const [viewHeight, setViewHeight] = React.useState(0);
     const [picks, setPicks] = React.useState(() => new Map());
+    // The picked desk's turns in the order of its monitors when it was picked.
+    const [held, setHeld] = React.useState();
     const [card, setCard] = React.useState();
     const [panelWidth, setPanelWidth] = usePanelWidth();
     React.useEffect(() => {
@@ -656,8 +658,8 @@ export function apply(ctx) {
     }, [picked]);
 
     const plan = React.useMemo(
-      () => floorPlan({ people, book, visits, asking, crewWait, settings, channels, now, today, picks }),
-      [people, book, book?.version(), visits, asking, crewWait, settings, channels, now, today, picks],
+      () => floorPlan({ people, book, visits, asking, crewWait, settings, channels, now, today, stay: held?.pubkey === picked?.pubkey ? held : undefined }),
+      [people, book, book?.version(), visits, asking, crewWait, settings, channels, now, today, held, picked?.pubkey],
     );
 
     // Visits move on after SAY_MS, counted from when both are at the desk; one
@@ -826,10 +828,15 @@ export function apply(ctx) {
     };
     const pickTurn = (pubkey, turnId) => {
       setPicks((current) => new Map(current).set(pubkey, turnId));
-      if (picked?.pubkey !== pubkey) onPick(pubkey);
+      if (picked?.pubkey !== pubkey) pickDesk(pubkey);
+    };
+    const pickDesk = (pubkey) => {
+      const entry = plan.entries.get(pubkey);
+      setHeld({ pubkey, ids: entry?.main ? [entry.main, ...entry.rest].map((one) => one.turn.id) : [] });
+      onPick(pubkey);
     };
 
-    const shared = { plan, dark, reduced, scale, small, now, today, book, session, channels, profiles, settings, asking, people, walking, anchorRef, onCard: openCard };
+    const shared = { plan, dark, reduced, scale, small, now, today, book, session, channels, profiles, settings, asking, people, walking, anchorRef, onCard: openCard, marked: [picked?.pubkey, card?.pubkey] };
     const lobby = [...plan.entries.values()].filter((entry) => entry.loc.kind === "lobby").map((entry) => entry.person);
     const cardPerson = card && plan.byKey.get(card.pubkey);
     const walkers = (floor) =>
@@ -885,7 +892,16 @@ export function apply(ctx) {
                       place: index * perRow + column,
                       edge: !small && shape.below && shape.lane >= 20 * scale ? [column === 0 && "left", column === row.length - 1 && "right"].filter(Boolean) : [],
                       picked: picked?.pubkey === person.pubkey,
-                      onOpen: () => onPick(person.pubkey),
+                      pick: picks.get(person.pubkey),
+                      // The desk stands for the turn on its main monitor.
+                      onOpen: () => {
+                        const id = plan.entries.get(person.pubkey).main?.turn.id;
+                        if (picked?.pubkey === person.pubkey && id && (picks.get(person.pubkey) ?? id) !== id) pickTurn(person.pubkey, id);
+                        else {
+                          setPicks(new Map());
+                          pickDesk(person.pubkey);
+                        }
+                      },
                       onPickTurn: pickTurn,
                     }),
                   ),
@@ -935,7 +951,7 @@ export function apply(ctx) {
   }
 
   function Desk(props) {
-    const { entry, plan, dark, reduced, scale, small, now, today, book, session, channels, profiles, settings, xmax, column, picked, walking, anchorRef, onOpen, onPickTurn, onCard, seat = DESK_W, place = 0, edge = [] } = props;
+    const { entry, plan, dark, reduced, scale, small, now, today, book, session, channels, profiles, settings, xmax, column, picked, pick, marked, walking, anchorRef, onOpen, onPickTurn, onCard, seat = DESK_W, place = 0, edge = [] } = props;
     const { person, main } = entry;
     const turn = main?.turn;
     const trail = main?.trail;
@@ -954,6 +970,8 @@ export function apply(ctx) {
     const more = entry.rest.length - 1 - extra;
     const art = (sprite) =>
       deskArt({ state: entry.state, dark, look, pronoun, pose: sprite, extra, seat, fill: place, split: pane && (pane.status === "waiting" ? "waiting" : "working"), helpers: here && entry.live ? entry.helpers : 0 });
+    // The monitor whose turn the panel shows, on a desk with more than one.
+    const sel = (one) => (picked && pane && one.turn.id === (pick ?? turn.id) ? "" : undefined);
     const width = deskWidth(extra, seat) * scale;
     const height = DESK_H * scale;
     const typing = pose === "type" && typingStep(trail?.latest);
@@ -964,7 +982,7 @@ export function apply(ctx) {
     const manager = settings.managers.includes(person.pubkey);
     return h(
       "div",
-      { className: "po-desk", "data-pubkey": person.pubkey, "data-chip": pane && more > 0 && !extra ? "" : undefined, "data-picked": picked ? "" : undefined },
+      { className: "po-desk", "data-pubkey": person.pubkey, "data-chip": pane && more > 0 && !extra ? "" : undefined, "data-picked": picked ? "" : undefined, "data-marked": marked.includes(person.pubkey) ? "" : undefined },
       h(
         "span",
         { className: "po-nameRow", "data-mark": entry.mark, style: { marginLeft: `${3 * scale}px`, width: `${(seat - 6) * scale}px` } },
@@ -1020,6 +1038,7 @@ export function apply(ctx) {
             : h("span", { key: pose ?? "away", className: "po-frames", "data-fade": reduced ? "" : undefined }, h(Art, { svg: art(pose), width, height })),
           look.prop === "mug" && !reduced && [1, 2].map((x) => h("span", { key: `steam${x}`, className: "po-steam", "aria-hidden": true, style: { left: `${(seat - 9 + x) * scale}px`, top: `${(DESK_TOP - 1) * scale}px` } })),
           entry.state === "working" && h(Screen, { calls: trail?.calls ?? [], settings, scale, small, split: !!pane }),
+          main && sel(main) === "" && h("i", { className: "po-sel", "aria-hidden": true }),
         ),
         pane &&
           h(
@@ -1027,6 +1046,7 @@ export function apply(ctx) {
             {
               type: "button",
               className: "po-pane",
+              "data-sel": sel(pane),
               "data-kind": pane.status === "waiting" ? "wait" : undefined,
               "aria-label": `Show the ${channelName(channels, pane.turn.channelId) || "other"} turn`,
               title: `Show the ${channelName(channels, pane.turn.channelId) || "other"} turn`,
@@ -1043,6 +1063,7 @@ export function apply(ctx) {
               key: other.turn.id,
               type: "button",
               className: "po-xscreen",
+              "data-sel": sel(other),
               "data-kind": other.status === "waiting" ? "wait" : undefined,
               style: { left: `${(seat + MONITOR_W * index) * scale}px` },
               "aria-label": `Show the ${channelName(channels, other.turn.channelId) || "other"} turn`,
@@ -1063,7 +1084,7 @@ export function apply(ctx) {
         more > 0 &&
           h(
             "span",
-            { className: "po-xmore text-caption", "data-corner": extra ? undefined : "", style: extra ? { left: `${(seat + MONITOR_W * extra - 9) * scale}px`, top: `${5 * scale}px` } : undefined },
+            { className: "po-xmore text-caption", "data-sel": entry.rest.slice(1 + extra).some((one) => sel(one) === "") ? "" : undefined, "data-corner": extra ? undefined : "", style: extra ? { left: `${(seat + MONITOR_W * extra - 9) * scale}px`, top: `${5 * scale}px` } : undefined },
             `+${more}`,
           ),
         beside && h(Visitor, { ...props, visit: beside, host: person, side: visitSide }),
@@ -1090,7 +1111,7 @@ export function apply(ctx) {
 
   // Someone at another agent's desk: briefing it, reporting, or checking
   // in on a failed turn ("?").
-  function Visitor({ visit, host, over, side, dark, reduced, scale, plan, profiles, walking, anchorRef, onCard }) {
+  function Visitor({ visit, host, over, side, dark, reduced, scale, plan, profiles, walking, anchorRef, onCard, marked }) {
     const person = plan.byKey.get(visit.who);
     const look = React.useMemo(() => looks(visit.who), [visit.who]);
     const pronoun = profiles.get(visit.who)?.pronoun;
@@ -1116,7 +1137,7 @@ export function apply(ctx) {
         : h(Talk, { visit, host, person, over }),
       h(
         "button",
-        { type: "button", className: "po-person", ref: anchorRef(visit.who), "data-anchor": "figure", onClick: (event) => onCard(visit.who, event.currentTarget) },
+        { type: "button", className: "po-person", "data-marked": marked.includes(visit.who) ? "" : undefined, ref: anchorRef(visit.who), "data-anchor": "figure", onClick: (event) => onCard(visit.who, event.currentTarget) },
         h(Art, { svg: personArt(rows, dark, look, pronoun), width: rows[0].length * scale, height: (rows.length + 1) * scale }),
         h("span", { className: "po-tag text-caption" }, pic(check ? "help" : "message-forward", 11), person?.name),
       ),
@@ -1158,7 +1179,7 @@ export function apply(ctx) {
     );
   }
 
-  function QueueSpot({ more = 0, visit, index, person, dark, reduced, scale, profiles, walking, anchorRef, onCard }) {
+  function QueueSpot({ more = 0, visit, index, person, dark, reduced, scale, profiles, walking, anchorRef, onCard, marked }) {
     const look = React.useMemo(() => looks(visit.who), [visit.who]);
     return h(
       "button",
@@ -1170,6 +1191,7 @@ export function apply(ctx) {
         style: { "--at": index },
         "aria-label": `${person?.name}, number ${index + 1} in line`,
         "data-away": walking(visit.who) ? "" : undefined,
+        "data-marked": marked.includes(visit.who) ? "" : undefined,
         "data-fade": reduced ? "" : undefined,
         onClick: (event) => onCard(visit.who, event.currentTarget),
       },
@@ -1180,14 +1202,14 @@ export function apply(ctx) {
 
   // The lobby: reception, then seats (sofa first, then armchairs), and
   // anyone past the seats standing, spaced apart.
-  function Lobby({ below, bands = 1, wide = 300, high, people, kind, slim, small, dark, reduced, scale, now, today, profiles, walking, anchorRef, onCard }) {
+  function Lobby({ below, bands = 1, wide = 300, high, people, kind, slim, small, dark, reduced, scale, now, today, profiles, walking, anchorRef, onCard, marked }) {
     const seats = SEATS[kind];
     const fit = below ? { desk: true, coffee: true, seats: seats.length, stand: people.length } : lobbyFit(people.length, seats.length, high, scale, kind);
     const sitting = people.slice(0, fit.seats);
     const standing = people.slice(fit.seats, fit.seats + fit.stand);
     const hidden = people.slice(fit.seats + fit.stand);
     const figure = (person, seat) =>
-      h(LobbyPerson, { key: person.pubkey, person, seat, dark, reduced, scale, now, today, profile: profiles.get(person.pubkey), walking, anchorRef, onCard });
+      h(LobbyPerson, { key: person.pubkey, person, seat, dark, reduced, scale, now, today, profile: profiles.get(person.pubkey), walking, anchorRef, onCard, marked });
     const sofa = (group, key) =>
       h(
         "div",
@@ -1219,7 +1241,7 @@ export function apply(ctx) {
     );
   }
 
-  function LobbyPerson({ person, seat, dark, reduced, scale, now, today, profile, walking, anchorRef, onCard }) {
+  function LobbyPerson({ person, seat, dark, reduced, scale, now, today, profile, walking, anchorRef, onCard, marked }) {
     const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
     const ended = person.latest?.endedAt;
     const mug = !ended || now - ended >= MUG_MS;
@@ -1234,6 +1256,7 @@ export function apply(ctx) {
         className: seat ? "po-person po-sitter" : "po-person",
         style: seat ? { left: `${seat[0] * scale}px`, top: `${(seat[1] + 6) * scale}px` } : undefined,
         "data-away": walking(person.pubkey) ? "" : undefined,
+        "data-marked": marked.includes(person.pubkey) ? "" : undefined,
         "data-fade": reduced ? "" : undefined,
         title: `${person.name}: ${restingLine(person, today)}`,
         "aria-haspopup": "dialog",
@@ -2668,7 +2691,7 @@ const idlePose = (pubkey, ms) => IDLE_POSES[(Math.floor(ms / POSE_MS) + (looks(p
 // A visit on its way to the next desk.
 const nextDesk = (visit, now) => ({ ...visit, answer: undefined, answeredAt: undefined, at: undefined, met: undefined, index: visit.index + 1, since: now });
 
-function floorPlan({ people, book, visits, asking, crewWait, settings, channels, now, today, picks }) {
+function floorPlan({ people, book, visits, asking, crewWait, settings, channels, now, today, stay }) {
   const managers = new Set(settings.managers);
   const leaveMs = settings.leave ? settings.leave * 60_000 : Infinity;
   const entries = new Map();
@@ -2682,7 +2705,13 @@ function floorPlan({ people, book, visits, asking, crewWait, settings, channels,
       const trail = book?.trail(turn.agent, turn.id);
       return { turn, trail, status: turnStatus(turn, trail) };
     });
-    const main = turns.find((one) => one.turn.id === picks.get(person.pubkey)) ?? leadOf(turns);
+    // A picked desk keeps each turn on its monitor; new ones go last.
+    const held = stay?.pubkey === person.pubkey;
+    if (held) {
+      const place = (one) => (stay.ids.includes(one.turn.id) ? stay.ids.indexOf(one.turn.id) : stay.ids.length);
+      turns.sort((a, b) => place(a) - place(b) || a.turn.start - b.turn.start);
+    }
+    const main = held ? turns[0] : leadOf(turns);
     const rest = turns.filter((one) => one !== main);
     const helpers = turns.reduce((sum, one) => sum + helperCount(one.trail), 0);
     const live = turns.length > 0;
@@ -4811,7 +4840,6 @@ const CSS = `
 .po-wall { grid-column: 1 / -1; line-height: 0; height: 8px; display: flex; align-items: flex-start; box-sizing: border-box; position: absolute; z-index: 0; top: 0; left: 0; right: 0; border-bottom: 0; background: none; overflow: hidden; }
 .po-row { display: grid; grid-template-columns: repeat(var(--po-n), minmax(var(--po-dw, 0px), max-content)); justify-content: center; align-items: end; gap: var(--space-4) var(--po-gap, var(--space-6, 24px)); }
 .po-desk { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; position: relative; }
-.po-desk[data-picked] .po-station { outline: 2px solid var(--border-focus); outline-offset: 4px; border-radius: 6px; }
 .po-bubble { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; max-width: 15rem; box-sizing: border-box; padding: var(--space-1) var(--space-2); text-align: left; background: var(--surface-elevated); color: var(--text-primary); border: 1px solid var(--border-standard); border-radius: var(--radius-row, 8px); box-shadow: var(--shadow-popover); }
 .po-bubble::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 10px; height: 10px; background: var(--surface-elevated); border-right: 1px solid var(--border-standard); border-bottom: 1px solid var(--border-standard); transform: translateX(-50%) rotate(45deg); }
 .po-bline { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -4840,8 +4868,7 @@ const CSS = `
 .po-sline { display: flex; align-items: center; gap: 4px; min-width: 0; opacity: .7; }
 .po-sline[data-cur] { opacity: 1; color: #d6f3ff; animation: po-in 120ms ease-out; }
 .po-cursor { flex: none; width: 5px; height: 9px; margin-left: 1px; background: #5fd2ff; animation: po-cursor 1s steps(1) infinite; }
-.po-xscreen { position: absolute; z-index: var(--row, 0); top: calc(10px * var(--s)); width: calc(16px * var(--s)); height: calc(12px * var(--s)); box-sizing: border-box; display: flex; align-items: flex-end; gap: 2px; padding: 2px 3px; overflow: hidden; border: 0; border-radius: 2px; background: #10202e; color: #7fb7d9; font: 500 8.5px/1.2 var(--font-mono, ui-monospace, monospace); line-height: 1.2; cursor: pointer; }
-.po-xscreen:hover { box-shadow: 0 0 0 var(--pp, 2px) var(--px-hot, var(--border-focus)); }
+.po-xscreen { position: absolute; z-index: var(--row, 0); top: calc(10px * var(--s)); width: calc(16px * var(--s)); height: calc(12px * var(--s)); box-sizing: border-box; display: flex; align-items: flex-end; gap: 2px; padding: 2px 3px; overflow: hidden; border: 0; border-radius: 0; background: #10202e; color: #7fb7d9; font: 500 8.5px/1.2 var(--font-mono, ui-monospace, monospace); line-height: 1.2; cursor: pointer; }
 .po-xscreen > span:not(.po-cursor) { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .po-xscreen .po-cursor { height: 7px; width: 4px; }
 .po-xscreen[data-kind="wait"] { align-items: center; justify-content: center; background: #4a3510; color: #ffc857; }
@@ -5120,7 +5147,19 @@ const CSS = `
 .po-room .po-bubble::before { z-index: 1; -webkit-mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/></svg>"); mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 5 3' shape-rendering='crispEdges'><rect x='1' y='0' width='1' height='1'/><rect x='2' y='0' width='1' height='1'/><rect x='3' y='0' width='1' height='1'/><rect x='2' y='1' width='1' height='1'/></svg>"); background: var(--px-fill); }
 
 .po-room .po-picon { flex: none; }
-.po-room .po-desk[data-picked] .po-station { border-radius: 0; }
+
+/* Selected: white with a dark edge, by day and by night. The desk gets four
+   corners, the monitor whose turn the panel shows a full frame, as wide as its
+   own bezel, and the agent a white name wherever it is. */
+.po-room { --po-sel: #fff; --po-selInk: #16161e; }
+.po-desk[data-picked] > .po-stationWrap::after { content: ""; position: absolute; z-index: calc(var(--row, 0) + 2); inset: calc(-18px - 3px * var(--s)) calc(-3px * var(--s)) calc(-2px * var(--s)); pointer-events: none; --w: calc(1px * var(--s)); --l: calc(7px * var(--s)); --c: linear-gradient(var(--po-sel) 0 0); background: var(--c) 0 0 / var(--l) var(--w), var(--c) 0 0 / var(--w) var(--l), var(--c) 100% 0 / var(--l) var(--w), var(--c) 100% 0 / var(--w) var(--l), var(--c) 0 100% / var(--l) var(--w), var(--c) 0 100% / var(--w) var(--l), var(--c) 100% 100% / var(--l) var(--w), var(--c) 100% 100% / var(--w) var(--l); background-repeat: no-repeat; filter: drop-shadow(1px 0 0 var(--po-selInk)) drop-shadow(-1px 0 0 var(--po-selInk)) drop-shadow(0 1px 0 var(--po-selInk)) drop-shadow(0 -1px 0 var(--po-selInk)); }
+/* A row in front covers the desk's lower part. */
+.po-row:has(~ .po-row) > .po-desk[data-picked] > .po-stationWrap::after { bottom: calc(10px * var(--s)); }
+.po-sel { position: absolute; left: calc(4px * var(--s)); top: calc(1px * var(--s)); width: calc(var(--sw, 64) * 1px * var(--s)); height: calc(10px * var(--s)); pointer-events: none; }
+.po-room :is(.po-sel, .po-pane[data-sel], .po-xscreen[data-sel]) { z-index: calc(var(--row, 0) + 1); box-shadow: 0 0 0 calc(1px * var(--s)) var(--po-sel), 0 0 0 calc(1px * var(--s) + 1px) var(--po-selInk); }
+.po-room .po-xmore[data-sel], .po-room .po-desk[data-marked] .po-plate, .po-page .po-room .po-person[data-marked] > .po-tag { background: var(--po-sel); color: var(--po-selInk); }
+.po-room .po-desk[data-marked] .po-plate > .po-name { color: var(--po-selInk) !important; }
+.po-room .po-desk[data-marked] .po-plate > .po-mtag { color: #a86400 !important; }
 
 /* Hover: the edge goes link blue, the fill takes a tint. */
 .po-page .po-room :is(.po-blink, .po-tag):hover, .po-room .po-person:hover > .po-tag { --px-e: var(--px-hot); background: color-mix(in srgb, var(--px-hot) 9%, var(--px-fill)); }
@@ -5193,7 +5232,8 @@ const CSS = `
 .po-pane { position: absolute; z-index: var(--row, 0); left: calc(4px * var(--s)); top: calc(12px * var(--s)); width: calc(var(--sw, 64) * 1px * var(--s)); height: calc(10px * var(--s)); padding: 0; border: 0; border-radius: 0; background: none; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .po-pane > .po-screen { left: 0; top: 0; width: 100%; }
 .po-desk[data-chip] .po-station > .po-screen { padding-right: calc(5px + 2.25rem); }
-.po-pane:hover { box-shadow: 0 0 0 var(--pp, 2px) var(--px-hot, var(--border-focus)); }
+/* Under the pointer a monitor gets a faint edge, the selected one keeps its frame. */
+.po-room :is(.po-xscreen, .po-pane):not([data-sel]):hover { box-shadow: 0 0 0 calc(1px * var(--s)) rgba(255, 255, 255, .4); filter: brightness(1.2); }
 .po-pane:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 0; }
 .po-desk:has(.po-pane:hover) .po-station:hover::before { background: transparent; }
 .po-screen:not([data-small]) { font-size: calc((2.5px * var(--s) + 2px) * var(--po-size, 1)); }
