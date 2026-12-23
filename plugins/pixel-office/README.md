@@ -82,7 +82,9 @@ tabs on the left bar shows it there. The page has two views:
   it 20 to 40rem wide): a tab per live or recent turn, eight at most, with a status dot (two
   turns in one thread are told apart by their start time), the
   desk drawn for that turn, its tool calls, newest first, with a
-  command under the note on what it is for, plus **Open in Agents**. Click
+  command under the note on what it is for (the thread's name, a note, a
+  command and any other step take up to two lines each), plus **Open in
+  Agents**. Click
   the line that names the thread to open it. Click a name or a person for their card:
   name, pronouns and role, from the agent's profile. The pronouns pick the
   sprite (she, he, they); with none set it is *they*, with *No role set*.
