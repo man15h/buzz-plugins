@@ -469,7 +469,7 @@ export function apply(ctx) {
   // threads its last message mentions the viewer, who has neither written
   // there since nor cleared it with a reaction. Read through live thread views
   // while the agent is out of a turn; no text is kept.
-  // asking: pubkey -> { id, at, thread }, the newest such message.
+  // asking: pubkey -> [{ id, at, thread }], such messages, newest first.
   function useAsking(session, people, viewer) {
     const wanted = askThreads(people, Date.now()).join(",");
     // "pubkey|channelId|root" -> the message there: its id and time.
@@ -560,12 +560,12 @@ export function apply(ctx) {
       }
     }, [session, viewer, wanted, latestKeys, crewKeys]);
     const asking = React.useMemo(() => {
-      const newest = new Map();
-      for (const [entry, { id, at }] of asks) {
+      const all = new Map();
+      for (const [entry, { id, at }] of [...asks].sort((a, b) => b[1].at - a[1].at)) {
         const [pubkey, channelId, root] = entry.split("|");
-        if (!(newest.get(pubkey)?.at >= at)) newest.set(pubkey, { id, at, thread: threadKey({ channelId, root }) });
+        all.set(pubkey, [...(all.get(pubkey) ?? []), { id, at, thread: threadKey({ channelId, root }) }]);
       }
-      return newest;
+      return all;
     }, [asks]);
     return [asking, crewWait];
   }
@@ -1626,13 +1626,15 @@ export function apply(ctx) {
     const look = React.useMemo(() => looks(person.pubkey), [person.pubkey]);
     const pronoun = profiles.get(person.pubkey)?.pronoun;
     const live = person.live.length;
-    // After a turn, the agent waits on the viewer in one of its threads: the
-    // last turn that ended there stands for it.
-    const ask = live ? undefined : asking.get(person.pubkey);
-    const askedAt = ask?.at;
-    const asked = ask && lastEnded(person.turns.filter((turn) => threadKey(turn) === ask.thread));
-    const tabs = panelTabs(person, book, settings, now, today, asked);
-    const waitTab = tabs.find((tab) => tab.status === "waiting");
+    // After a turn, the agent waits on the viewer in some of its threads: the
+    // last turn that ended in each stands for it.
+    const waits = (live ? [] : (asking.get(person.pubkey) ?? []))
+      .map(({ id, at, thread }) => ({ id, at, turn: lastEnded(person.turns.filter((turn) => threadKey(turn) === thread)) }))
+      .filter((wait) => wait.turn);
+    const askedAt = waits[0]?.at;
+    const asked = waits[0]?.turn;
+    const tabs = panelTabs(person, book, settings, now, today, waits.map((wait) => wait.turn));
+    const waitTab = tabs.find((tab) => (asked ? tab.turn === asked : tab.status === "waiting"));
     // Opens on the turn picked, else the desk's, else the one that waits on
     // the viewer, else the newest.
     const selected =
@@ -1642,7 +1644,8 @@ export function apply(ctx) {
       tabs.at(-1);
     const where = [...new Set(person.live.map((turn) => channelName(channels, turn.channelId)).filter(Boolean))].join(", ");
     let state;
-    if (entry?.waiting) {
+    if (waits.length > 1) state = `${waits.length} threads need attention`;
+    else if (entry?.waiting) {
       const since = askedAt ?? Math.min(...person.live.map((turn) => book?.trail(turn.agent, turn.id)?.asking?.at ?? Infinity));
       const place = channelName(channels, (asked ?? person.live[0])?.channelId);
       state = ["Needs attention", place, Number.isFinite(since) && `since ${time(since)}`].filter(Boolean).join(" · ");
@@ -1670,8 +1673,6 @@ export function apply(ctx) {
       h(
         "div",
         { className: "po-acts" },
-        selected &&
-          h(Button, { variant: "subtle", onClick: () => openThread(selected.turn) }, icon("message-circle", 14), selected.turn.root ? "Open thread" : "Open channel"),
         h(Button, { variant: "ghost", onClick: () => openAgent(person.pubkey) }, icon("user", 14), "Open in Agents"),
       ),
       tabs.length > 1 && h(TurnTabs, { tabs, selected, session, channels, sheet, onSelect: (tab) => onTab(person.pubkey, tab.turn.id) }),
@@ -1680,9 +1681,26 @@ export function apply(ctx) {
             "div",
             { className: "po-tpanel", role: tabs.length > 1 && !ui?.Tabs ? "tabpanel" : undefined },
             h(PanelDesk, { tab: selected, shows: settings.monitor, entry, dark, look, pronoun, small, xmax }),
-            h(TurnCard, { tab: selected, session, book, channels, now, person, people, askedId: selected === waitTab ? ask?.id : undefined }),
+            h(TurnCard, { tab: selected, session, book, channels, now, person, people, askedId: waits.find((wait) => wait.turn === selected.turn)?.id }),
           )
         : h("p", { className: "text-body-sm text-subtle po-m0" }, "Not in a turn. Its steps show here while it works."),
+    );
+  }
+
+  // A thread's name over what is known of it, as one button that opens it.
+  function ThreadLine({ turn, title, meta, glyph }) {
+    const open = turn.root ? "Open thread" : "Open channel";
+    return h(
+      "button",
+      { type: "button", className: "po-line", title: title ? `${open}: ${title}` : open, onClick: () => openThread(turn) },
+      glyph && icon(glyph, 16),
+      h(
+        "span",
+        { className: "po-lineText" },
+        h("span", { className: "text-body-sm po-lineTitle po-ell" }, title || (turn.root ? "Thread" : "Outside a thread")),
+        h("span", { className: "text-caption po-lineMeta po-ell" }, meta.filter(Boolean).join(" · ")),
+      ),
+      icon("chevron-right", 16),
     );
   }
 
@@ -1821,15 +1839,7 @@ export function apply(ctx) {
     return h(
       "article",
       { className: "po-card" },
-      h(
-        "div",
-        { className: "text-body po-cardHead", "data-status": status },
-        icon(head[0], 16),
-        h("span", { className: "po-cardState" }, head[1]),
-        channelName(channels, turn.channelId) && h("span", { className: "po-cardState" }, channelName(channels, turn.channelId)),
-        h("span", { className: "po-cardSubject" }, `· ${line || (turn.root ? "Thread" : "Outside a thread")}`),
-        h("span", { className: "po-cardMeta" }, clock(end - turn.start)),
-      ),
+      h(ThreadLine, { turn, title: line, glyph: head[0], meta: [head[1], channelName(channels, turn.channelId), clock(end - turn.start)] }),
       calls.length > 0 && h("p", { className: "text-body po-session" }, "Newest first"),
       calls.map((call, index) => {
         const [glyph, verb, rest] = stepParts(call, turn);
@@ -1845,14 +1855,14 @@ export function apply(ctx) {
         );
       }),
       askedId && turn.root
-        ? h(LastMessages, { turn, session, person, people, askedId })
+        ? h(LastMessages, { key: threadKey(turn), turn, session, person, people, askedId })
         : turn.endedAt && !calls.length && h("p", { className: "text-body-sm text-subtle po-m0" }, "Its steps are kept only while it runs."),
     );
   }
 
   // The waiting thread's last messages, read live while the panel is open and
-  // not kept. The agent's message that asks the viewer is marked, with Open
-  // thread beside it.
+  // not kept. The agent's message that asks the viewer is marked and on top,
+  // with Open thread in it; the others follow, newest first.
   function LastMessages({ turn, session, person, people, askedId }) {
     const viewer = session?.viewer;
     const [messages, setMessages] = React.useState([]);
@@ -1867,7 +1877,7 @@ export function apply(ctx) {
       const read = () => {
         const snapshot = view.snapshot();
         const list = [snapshot.root, ...(snapshot.replies ?? [])].filter((message) => message && str(message.content).trim());
-        setMessages(list.sort(byTime).slice(-LAST_MESSAGES));
+        setMessages(list.sort(byTime).reverse());
       };
       const stop = view.subscribe(read);
       view.refresh?.()?.catch?.(() => {});
@@ -1878,14 +1888,16 @@ export function apply(ctx) {
       };
     }, [session, turn.channelId, turn.root]);
     if (!messages.length) return null;
+    const asking = messages.find((message) => message.id === askedId);
+    const shown = [asking, ...messages.filter((message) => message !== asking)].filter(Boolean).slice(0, LAST_MESSAGES);
     const names = new Map(people.map((one) => [one.pubkey, one.name]));
     const who = (pubkey) => (pubkey === viewer ? "You" : names.get(pubkey) || profileCard(session?.profiles, pubkey).name || "Someone");
     return h(
       "div",
       { className: "po-msgs" },
       h("p", { className: "text-caption text-subtle po-m0" }, "Last messages in the thread"),
-      messages.map((message, index) => {
-        const asks = message.id === askedId;
+      shown.map((message, index) => {
+        const asks = message === asking;
         return h(
           "div",
           { key: message.id ?? index, className: "po-msg", "data-asks": asks ? "" : undefined },
@@ -1894,7 +1906,6 @@ export function apply(ctx) {
             { className: "po-msgHead" },
             h("span", { className: "text-body-sm po-msgWho po-ell" }, who(message.authorId)),
             h("time", { className: "text-caption text-subtle" }, time(stamp(message))),
-            asks && (ui?.Badge ? h("span", { className: "po-msgMark" }, h(ui.Badge, { tone: "warning" }, h("span", { className: "po-bl" }, icon("bell", 12), "Waits on you"))) : h("span", { className: "po-msgMark po-badge text-caption" }, icon("bell", 12), "Waits on you")),
           ),
           h("p", { className: "text-body-sm po-m0 po-msgText" }, messageText(message.content)),
           asks && h("div", { className: "po-msgAct" }, h(Button, { variant: "prominent", onClick: () => openThread(turn) }, icon("message-circle", 14), "Open thread")),
@@ -2700,18 +2711,22 @@ function floorPlan({ people, book, visits, asking, crewWait, settings, channels,
 
 // The tabs in an agent's panel: its live turns and the ones that ended
 // lately (within "Leave desk after", at least 15 min; today for Never),
-// oldest first, eight at most. `asked` is the ended turn whose thread waits
-// on the viewer: it is always a tab, and reads as waiting.
+// oldest first, eight at most. `asked` is the ended turns whose threads wait
+// on the viewer: those are always tabs, and read as waiting.
 function panelTabs(person, book, settings, now, today, asked) {
   const since = settings.leave ? now - Math.max(settings.leave, 15) * 60_000 : today;
-  const turns = person.turns.filter((turn) => turn === asked || person.live.includes(turn) || (turn.endedAt && turn.endedAt >= since));
+  const turns = person.turns.filter((turn) => asked.includes(turn) || person.live.includes(turn) || (turn.endedAt && turn.endedAt >= since));
   const newest = turns.sort((a, b) => b.start - a.start).slice(0, 8);
-  if (asked && !newest.includes(asked)) newest.splice(7, 1, asked);
+  for (const turn of asked) {
+    if (newest.includes(turn)) continue;
+    if (newest.length > 7) newest.splice(newest.findLastIndex((one) => !asked.includes(one)), 1);
+    newest.push(turn);
+  }
   return newest
     .sort((a, b) => a.start - b.start)
     .map((turn) => {
       const trail = book?.trail(turn.agent, turn.id);
-      return { turn, trail, status: turn === asked ? "waiting" : turnStatus(turn, trail) };
+      return { turn, trail, status: asked.includes(turn) ? "waiting" : turnStatus(turn, trail) };
     });
 }
 
@@ -4850,10 +4865,14 @@ const CSS = `
 .po-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .po-bl { display: inline-flex; align-items: center; gap: 6px; }
 .po-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--border-standard); border-radius: var(--radius-lg, 10px); }
-.po-cardHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--space-7, 28px); margin-inline: calc(-1 * var(--space-2)); padding: var(--space-1) var(--space-2); border-radius: var(--radius-row, 8px); background: var(--affordance-subtle); color: var(--text-secondary); }
-.po-cardState { flex: none; font-weight: 600; }
-.po-cardSubject { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.po-cardMeta { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.po-line { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-width: 0; min-height: 44px; padding: var(--space-1) var(--space-2); box-sizing: border-box; border: 0; border-radius: var(--radius-row, 8px); background: var(--affordance-subtle); color: var(--text-secondary); font: inherit; text-align: start; cursor: pointer; }
+.po-line:hover { background: var(--affordance-subtle-hover, var(--interaction-row-hover)); }
+.po-line:hover .po-lineTitle { text-decoration: underline; text-underline-offset: 2px; }
+.po-line:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+.po-lineText { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.po-lineTitle { color: var(--text-primary); font-weight: 500; }
+.po-lineMeta { color: var(--text-subtle); font-variant-numeric: tabular-nums; }
+.po-card > .po-line { width: auto; box-shadow: inset 0 0 0 1px var(--border-standard); margin-inline: calc(-1 * var(--space-2)); }
 .po-session { display: flex; align-items: center; gap: var(--space-3); margin: 0; color: var(--text-subtle); }
 .po-session::before, .po-session::after { content: ""; flex: 1; border-block-start: 1px solid var(--border-standard); }
 .po-callRow { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--space-7, 28px); color: var(--text-secondary); }
@@ -4871,8 +4890,6 @@ const CSS = `
 .po-msg[data-asks] { background: var(--surface-categorical-amber); }
 .po-msgHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .po-msgWho { font-weight: 500; }
-.po-msgMark { flex: none; margin-inline-start: auto; }
-.po-badge { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); border-radius: 999px; background: var(--affordance-warning); color: var(--text-standard); }
 .po-msgText { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; white-space: pre-wrap; overflow-wrap: anywhere; }
 .po-msgAct { display: flex; }
 
