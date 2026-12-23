@@ -36,11 +36,13 @@ tabs on the left bar shows it there. The page has two views:
     message in a thread mentions you and you haven't replied since, it stands
     at its desk facing you, with a bell on its screen and *Needs attention*
     in the bar over it. A reply clears it, and so does your 👍, ✅ or 👌 on that
-    message. Its panel opens on that thread and shows the thread's last four
-    messages, the one that asks you marked, with **Open thread** beside it.
+    message. Its panel opens on that thread and shows four of its messages:
+    the one that asks you on top, marked, with **Open thread** in it, then the
+    latest others, newest first.
     The page checks the thread of the agent's latest turn and those of its
     turns in the last 24 hours: up to four threads an agent and 24 in all.
-    With several waiting, the newest shows first. An agent in a turn shows
+    With several waiting, the panel says how many, each has a yellow tab, and
+    it opens on the newest. An agent in a turn shows
     that turn, and the wait shows once it ends.
   - **Waiting on an agent**: when an agent's last message in a thread
     mentions another of your agents and that one hasn't written there since,
@@ -75,8 +77,8 @@ tabs on the left bar shows it there. The page has two views:
   it 20 to 40rem wide): a tab per live or recent turn, eight at most, with a status dot (two
   turns in one thread are told apart by their start time), the
   desk drawn for that turn, its tool calls, newest first, with a
-  command under the note on what it is for, plus **Open
-  thread** and **Open in Agents**. Click a name or a person for their card:
+  command under the note on what it is for, plus **Open in Agents**. Click
+  the line that names the thread to open it. Click a name or a person for their card:
   name, pronouns and role, from the agent's profile. The pronouns pick the
   sprite (she, he, they); with none set it is *they*, with *No role set*.
   Set both in the profile's about text, pronouns first:
@@ -184,7 +186,7 @@ differs:
 - **Install**: a browser can add the plugin only where its Buzz has **Add from
   Git** in **Settings → Plugins**. Links and folders need the desktop app.
 
-On an older Buzz without its shared buttons, tabs and badges the page draws
+On an older Buzz without its shared buttons and tabs the page draws
 plain ones of its own.
 
 ## Install
