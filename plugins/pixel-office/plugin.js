@@ -469,7 +469,7 @@ export function apply(ctx) {
   // threads its last message mentions the viewer, who has neither written
   // there since nor cleared it with a reaction. Read through live thread views
   // while the agent is out of a turn; no text is kept.
-  // asking: pubkey -> { at, thread }, the newest such message.
+  // asking: pubkey -> { id, at, thread }, the newest such message.
   function useAsking(session, people, viewer) {
     const wanted = askThreads(people, Date.now()).join(",");
     // "pubkey|channelId|root" -> the message there: its id and time.
